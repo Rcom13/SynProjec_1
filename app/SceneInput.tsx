@@ -12,6 +12,11 @@ export default function SceneInput({
   enabled,
   images,
   placeholder,
+  id = "idea",
+  hintId = "scene-reference-hint",
+  pickerLabel = "引用当前镜头的图片",
+  maxLength = 800,
+  rows,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -19,6 +24,11 @@ export default function SceneInput({
   enabled: boolean;
   images: PickerImage[];
   placeholder: string;
+  id?: string;
+  hintId?: string;
+  pickerLabel?: string;
+  maxLength?: number;
+  rows?: number;
 }) {
   const [query, setQuery] =
     useState<ReturnType<typeof activeImageReference>>(null);
@@ -43,7 +53,7 @@ export default function SceneInput({
     const after = value.slice(query.end);
     const token = `@图片${number}${/^[\s、，。！？：；,.!?:;）)]/.test(after) ? "" : " "}`;
     const next = value.slice(0, query.start) + token + after;
-    if (next.length > 800) return;
+    if (next.length > maxLength) return;
     onChange(next);
     setQuery(null);
     requestAnimationFrame(() => {
@@ -78,10 +88,11 @@ export default function SceneInput({
   return (
     <div className="scene-input">
       <textarea
-        id="idea"
+        id={id}
         ref={field}
         value={value}
-        maxLength={800}
+        maxLength={maxLength}
+        rows={rows}
         placeholder={placeholder}
         required
         onChange={(event) => {
@@ -97,20 +108,20 @@ export default function SceneInput({
         onBlur={() => setQuery(null)}
         aria-autocomplete={enabled ? "list" : undefined}
         aria-controls={
-          visible && matches.length ? "image-reference-options" : undefined
+          visible && matches.length ? `${id}-reference-options` : undefined
         }
         aria-activedescendant={
-          selected ? `image-reference-${selected.number}` : undefined
+          selected ? `${id}-reference-${selected.number}` : undefined
         }
-        aria-describedby={enabled ? "scene-reference-hint" : undefined}
+        aria-describedby={enabled ? hintId : undefined}
       />
       {visible && (
         <div className="scene-image-picker">
           {matches.length ? (
             <div
-              id="image-reference-options"
+              id={`${id}-reference-options`}
               role="listbox"
-              aria-label="引用当前镜头的图片"
+              aria-label={pickerLabel}
             >
               {matches.map((image) => (
                 <button
@@ -118,7 +129,7 @@ export default function SceneInput({
                   type="button"
                   tabIndex={-1}
                   role="option"
-                  id={`image-reference-${image.number}`}
+                  id={`${id}-reference-${image.number}`}
                   aria-selected={selected?.number === image.number}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => insert(image.number)}

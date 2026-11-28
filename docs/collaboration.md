@@ -23,7 +23,7 @@ FRAME 提供视频提示词和独立的文生图工作台。视频流程详见 `
   - `cameraStyle` 可省略，取值为 `auto`（默认）、`still`、`handheld`、`tracking`，定义在 `app/camera-language.ts` 的 `CAMERA_STYLES`；其他值返回 400。
   - 模型连接只从账户里加密保存的配置读取；请求体里的 `providerConfig` 不再被接受。
   - 返回 `{ visualAnalysis, story, shots, quality, generatedBy, provider: { id, name } }`。`story.direction` 是全片影像方案，页面会显示它并写进完整提示词的开头。
-- `POST /api/generate-image` 接收 `providerId`、`apiBaseUrl`、`model`、`prompt` 和 `size`。提示词最长 4000 个字符，支持方形、横图和竖图，成功时返回 `image/png`。服务器从当前账户已保存的 OpenAI 官方连接读取密钥。
+- `POST /api/generate-image` 接收 `providerId`、`apiBaseUrl`、`model`、`prompt`、`size`、`mode` 和 `referenceImages`。图生图使用按编号引用的附件。当前支持 OpenAI 和 Grok 官方 API，成功时按实际图片格式返回文件。服务器从账户已保存的供应商连接读取密钥。
 - `GET / POST / DELETE /api/model-config` 管理账户保存的连接。`discover` 和 `discover-image` 分别读取语言模型和图像模型，`activate` 切换生成视频提示词所用的连接。服务器加密保存 API Key，响应只含连接摘要或模型列表。
 
 已删除：`/api/generate-video`、`/api/image-config`、`/api/video-config`、`/api/video-models`、`/api/comfy-config`、`/api/models`、`/api/model-services`，Worker 里的 ComfyUI 代理，以及 `/api/generate` 的 `image-prompt`、`pose-estimation`、`idea-mentor` 三种模式。
@@ -62,9 +62,9 @@ FRAME 提供视频提示词和独立的文生图工作台。视频流程详见 `
 
 ## 交接事项
 
-给 Claude：多图生文新增可选 `referenceScope: "scenes"`，每张 `referenceImages` 通过 `number` 对应输入栏的 `@图片N`。每个有引用的段落单独提取所引用事物的可见特征，最终分镜生成只接收按段整理的文字。旧版全局图片契约仍适用于单图和既有客户端。镜头风格和全片影像方案继续沿用 PR #9 的规则。
+给 Claude：图像工作台跟随已启用的连接。`discover-image` 对 OpenAI 使用 `/models`，对 Grok 使用 xAI 的 `/image-generation-models`。`/api/generate-image` 增加 `mode` 与按 `number` 标识的图片引用。单图、多图使用各供应商的编辑接口，附件顺序与画面描述里的引用一致。结果按实际图片格式预览和下载。
 
-给 Claude：文生图复用账户已保存的 OpenAI 连接。`POST /api/model-config` 增加 `action: "discover-image"`，`POST /api/generate-image` 接收提示词、图片尺寸和模型 ID，返回一张 PNG。图像模型与语言模型目录分开，文生图不修改当前视频提示词使用的连接。密钥仍由服务器按当前登录账号读取，本次没有数据库迁移。
+给 Claude：多图生文新增可选 `referenceScope: "scenes"`，每张 `referenceImages` 通过 `number` 对应输入栏的 `@图片N`。每个有引用的段落单独提取所引用事物的可见特征，最终分镜生成只接收按段整理的文字。旧版全局图片契约仍适用于单图和既有客户端。镜头风格和全片影像方案继续沿用 PR #9 的规则。
 
 给 Claude：账户现在需要保存多条语言模型连接。现有 `model_configs` 仍保存当前启用的连接，新增 D1 表 `saved_model_connections` 保存同一账户的其他连接，以账户、服务商、API 地址区分。保存和切换在同一个 D1 批处理中移动记录。`GET /api/model-config` 保留 `config` 并增加 `connections`，`POST` 增加 `action: "activate"`，`discover` 可使用指定已保存连接的密钥。生成接口继续使用账户当前启用的连接。
 
