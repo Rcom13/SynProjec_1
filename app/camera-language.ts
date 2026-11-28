@@ -48,7 +48,7 @@ export const CAMERA_LANGUAGE_SYSTEM = `启用 FRAME 镜头语言规则：
 4. 支撑方式决定运动的质感：三脚架是稳的；手持带呼吸般的轻微晃动和略微滞后的跟随；稳定器与轨道平滑，但速度跟随主体。全片保持同一种支撑方式，除非转折需要改变。
 5. 光必须有来源：窗、灯、屏幕、火或天光，写清方向和软硬，并在全片保持一致。允许阴影、逆光和不均匀的曝光，不要把画面写成处处明亮均匀。
 6. 留下真实拍摄的痕迹：人物的停顿、重心转移和视线变化，衣物、头发、雾气、灰尘或水面对动作的物理反应，前景遮挡和焦外的环境。每个镜头只写与本镜动作有关的一两处。
-7. 镜头数量和时长由内容决定：一个连续动作尽量用一个镜头拍完，不为凑数量而切；各镜时长可以不相等，关键动作给更长的时间。
+7. 按创作合同的时间线逐镜拍摄。长段用构图、观察角度或动作节拍的变化细分。同一个动作可以先交代空间，再切到动作细节与可见反应，不重复拍同一进度。
 8. camera 字段按“景别 · 机位与角度 · 焦段与景深 · 支撑方式 · 固定或运动（触发、路径、速度、落点）”写成一到两句。prompt 字段把同样的拍法用自然语言织进动作描述，放在它对应的动作之后，不要另起一段罗列术语。
 9. 每条 prompt 都要能单独提交给视频模型：写出人物的外观锚点和所在场景，不用“同上”“继续”或只有代词的指代。`;
 
@@ -70,7 +70,19 @@ export function videoModelGuide(model: string): string {
   return VIDEO_MODEL_GUIDES.find(item => item.match.test(model))?.guide ?? GENERIC_GUIDE;
 }
 
-/** Upper bound only: the model is told to use fewer shots when one continuous take is enough. */
-export function maxShots(duration: number): number {
-  return duration <= 4 ? 1 : duration <= 8 ? 2 : duration <= 15 ? 3 : duration <= 22 ? 4 : 5;
+export function shotCount(duration: number): number {
+  if (duration <= 4) return 1;
+  if (duration <= 8) return 2;
+  if (duration <= 15) return 3;
+  if (duration <= 22) return 4;
+  return duration <= 26 ? 5 : 6;
+}
+
+export function shotTimeline(duration: number) {
+  const count = shotCount(duration);
+  return Array.from({ length: count }, (_, index) => {
+    const start = Math.floor(index * duration / count);
+    const end = Math.floor((index + 1) * duration / count);
+    return { id: index + 1, time: `${start}–${end}s` };
+  });
 }

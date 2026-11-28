@@ -22,7 +22,7 @@ import {
   CAMERA_STYLES,
   VIDEO_MODEL_NAMES,
   cameraStyleById,
-  maxShots,
+  shotCount,
   type CameraStyleId,
 } from "./camera-language";
 import {
@@ -206,6 +206,10 @@ export default function Studio({
     [cameraStyle, setCameraStyle] = useState<CameraStyleId>("auto"),
     [locale, setLocale] = useState<Locale>("zh-CN"),
     [targetModel, setTargetModel] = useState("");
+  const plannedShots =
+    Number.isInteger(duration) && duration >= 1 && duration <= 30
+      ? shotCount(duration)
+      : 0;
   const [references, setReferences] = useState<Reference[]>([]),
     [imageLoading, setImageLoading] = useState(false),
     [loading, setLoading] = useState(false);
@@ -561,9 +565,9 @@ export default function Studio({
       ideaField.current?.focus();
       return;
     }
-    if (cited.size && paragraphs.length > maxShots(duration)) {
+    if (cited.size && paragraphs.length > plannedShots) {
       setError(
-        `当前时长最多安排 ${maxShots(duration)} 镜。请延长时长，或把同一镜的文字放在一段。`,
+        `当前时长安排 ${plannedShots} 镜。请延长时长，或合并同一场景的段落。`,
       );
       return;
     }
@@ -623,7 +627,7 @@ export default function Studio({
       );
       if (
         !Array.isArray(data.shots) ||
-        !data.shots.length ||
+        data.shots.length !== plannedShots ||
         data.shots.some(
           (shot: PromptShot) =>
             !shot ||
@@ -974,7 +978,12 @@ export default function Studio({
               </div>
               <section className="duration-section">
                 <div className="field-top">
-                  <label htmlFor="duration">视频时长</label>
+                  <label htmlFor="duration">
+                    视频时长
+                    <span aria-live="polite">
+                      {plannedShots ? `规划 ${plannedShots} 镜` : ""}
+                    </span>
+                  </label>
                   <div className="duration-number">
                     <input
                       aria-label="视频时长（秒）"
@@ -1255,7 +1264,9 @@ export default function Studio({
                         key={`${shot.id}-${index}`}
                       >
                         <header>
-                          <span>{shot.time || `镜头 ${index + 1}`}</span>
+                          <span>
+                            第 {index + 1} 镜{shot.time && ` · ${shot.time}`}
+                          </span>
                           <button
                             type="button"
                             aria-label={`复制镜头 ${index + 1}`}

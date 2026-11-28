@@ -12,6 +12,7 @@ process.env.FRAME_KEY_ENCRYPTION_SECRET = randomBytes(32).toString("base64");
 const modelConfig = await import("../app/api/model-config/route.ts");
 const generate = await import("../app/api/generate/route.ts");
 const generateImage = await import("../app/api/generate-image/route.ts");
+const { formatPrompt } = await import("../app/prompt-output.ts");
 
 const SITE = "https://frame.example.com";
 const API_KEY = "sk-test-0123456789abcdef";
@@ -30,8 +31,19 @@ const storyPackage = {
   shots: [{ id: 1, time: "0-4s", shot: "特写", visual: "宇航员走近花。", camera: "缓慢拉远。", audio: "风声。", prompt: "宇航员摘下手套，伸手触碰花瓣。超高细节。" }],
 };
 
+function storyWithShots(count) {
+  const remaining = [
+    ["中景", "宇航员侧身挤过温室门。", "固定平视", "银白宇航服擦过温室门框，他停在门内，朝玻璃柜低头。"],
+    ["过肩", "宇航员发现玻璃柜里有一朵花。", "固定过肩，窄景深", "越过宇航员的右肩，冷色顶光落在玻璃柜内部，一朵花从裂开的土表探出来。"],
+    ["近景", "宇航员伸手抹去面罩上的雾。", "平视近景，浅景深", "宇航员用左手抹开面罩上的白雾，眨一下眼，视线重新落到柜子里。"],
+    ["微距", "花瓣在指尖碰到时轻颤。", "固定微距对着花沿", "赤裸的指尖从画面左侧靠近，刚碰到花沿，花瓣先向右弯再弹回。"],
+    ["远景", "地球从温室破窗外升起。", "低机位固定广角", "宇航员收回手，抬头看向破窗外。蓝色的地球从地平线上升起，反光落上面罩。"],
+  ].map(([shot, visual, camera, prompt]) => ({ ...storyPackage.shots[0], shot, visual, camera, prompt }));
+  return { ...storyPackage, shots: [...storyPackage.shots, ...remaining].slice(0, count) };
+}
+
 const providerReplies = {
-  "chat/completions": () => Response.json({ choices: [{ message: { content: JSON.stringify(storyPackage) } }] }),
+  "chat/completions": (story = storyPackage) => Response.json({ choices: [{ message: { content: JSON.stringify(story) } }] }),
   responses: () => Response.json({ output_text: JSON.stringify(storyPackage) }),
   messages: () => Response.json({ content: [{ type: "text", text: `\`\`\`json\n${JSON.stringify(storyPackage)}\n\`\`\`` }] }),
   generateContent: () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(storyPackage) }] } }] }),
@@ -42,9 +54,11 @@ function mockProvider(t, reply) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     calls.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
-    if (reply) return reply(String(url));
+    const brief = calls.at(-1).body.messages?.[1]?.content?.[0]?.text ?? "";
+    if (reply) return reply(String(url), brief, calls.length);
     const kind = Object.keys(providerReplies).find(name => String(url).includes(name));
-    return providerReplies[kind]();
+    const count = Number(brief.match(/镜头数量：恰好 (\d+) 个/)?.[1] ?? 1);
+    return providerReplies[kind](storyWithShots(count));
   });
   return calls;
 }
@@ -350,7 +364,7 @@ test("generation returns compacted shots and sends the brief to the configured m
   assert.deepEqual(data.quality, { score: 91, warnings: ["已删除 1 处无关修饰"], removedClauses: 1 });
   assert.match(brief, /核心创意：一位宇航员在废弃的月球温室里/);
   assert.match(brief, /成片时长：4 秒/);
-  assert.match(brief, /镜头数量：最多 1 个/);
+  assert.match(brief, /镜头数量：恰好 1 个/);
   assert.match(brief, /参考图片：未提供/);
 });
 
@@ -358,10 +372,21 @@ test("duration must be a whole number of seconds from 1 to 30", async t => {
   const calls = mockProvider(t);
   await saveConfig();
 
-  for (const [duration, shots] of [[1, 1], [4, 1], [5, 2], [8, 2], [15, 3], [22, 4], [30, 5]]) {
-    assert.equal((await runGenerate({ duration })).status, 200, `duration ${duration}`);
+  for (const [duration, shots] of [[1, 1], [4, 1], [5, 2], [8, 2], [15, 3], [22, 4], [26, 5], [30, 6]]) {
+    const response = await runGenerate({ duration });
+    assert.equal(response.status, 200, `duration ${duration}`);
     const brief = calls.at(-1).body.messages[1].content[0].text;
-    assert.ok(brief.includes(`成片时长：${duration} 秒`) && brief.includes(`镜头数量：最多 ${shots} 个，由内容决定，可以更少\n`), `duration ${duration} allows up to ${shots} shot(s)`);
+    assert.ok(brief.includes(`成片时长：${duration} 秒`) && brief.includes(`镜头数量：恰好 ${shots} 个\n`));
+    const output = (await response.json()).shots;
+    assert.equal(output.length, shots);
+    let previousEnd = 0;
+    for (const { time } of output) {
+      const [start, end] = time.slice(0, -1).split("–").map(Number);
+      assert.equal(start, previousEnd);
+      assert.ok(end > start);
+      previousEnd = end;
+    }
+    assert.equal(previousEnd, duration);
   }
 
   const accepted = calls.length;
@@ -369,6 +394,38 @@ test("duration must be a whole number of seconds from 1 to 30", async t => {
     assert.equal((await runGenerate({ duration })).status, 400, `duration ${String(duration)}`);
   }
   assert.equal(calls.length, accepted, "rejected requests never reach the model");
+});
+
+test("a 30-second storyboard repairs an underfilled reply and keeps all six shots separate", async t => {
+  const previous = { ...storyPackage, shots: [{ ...storyPackage.shots[0], time: "0–30s" }] };
+  const expected = storyWithShots(6);
+  const calls = mockProvider(t, (_url, _brief, attempt) => providerReplies["chat/completions"](attempt === 1 ? previous : expected));
+  await saveConfig();
+
+  const response = await runGenerate({ duration: 30 });
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 2);
+  const planned = calls[0].body.messages[1].content[0].text;
+  const repair = calls[1].body.messages[1].content[0].text;
+  assert.match(planned, /第 1 镜 0–5s，.*第 6 镜 25–30s/);
+  assert.match(planned, /动作怎样推进、何种变化或反应成为结束画面/);
+  assert.match(repair, /上次结果镜头数量不符/);
+  const { shots } = await response.json();
+  assert.deepEqual(shots.map(({ time }) => time), ["0–5s", "5–10s", "10–15s", "15–20s", "20–25s", "25–30s"]);
+  assert.deepEqual(shots.map(({ id }) => id), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(shots.slice(1).map(({ prompt }) => prompt), expected.shots.slice(1).map(({ prompt }) => prompt));
+  assert.deepEqual(formatPrompt(shots, "zh-CN", 30, "16:9").split("\n\n").slice(1).map(section => section.split("]")[0]), shots.map(({ time }) => `[${time}`));
+});
+
+test("duplicated shot text is never accepted as a multi-shot storyboard", async t => {
+  const repeated = Array.from({ length: 6 }, (_, index) => ({ ...storyPackage.shots[0], id: index + 1 }));
+  const calls = mockProvider(t, () => providerReplies["chat/completions"]({ ...storyPackage, shots: repeated }));
+  await saveConfig();
+
+  const response = await runGenerate({ duration: 30 });
+  assert.equal(response.status, 502);
+  assert.equal(calls.length, 2);
+  assert.match((await response.json()).error, /生成 6 条独立分镜/);
 });
 
 test("the model is told to keep the camera still unless a move has a reason", async t => {
@@ -408,7 +465,7 @@ test("a full camera description and the film-wide plan reach the user intact", a
   const camera = "中景 · 平视略低 · 50mm 标准镜头，浅景深 · 三脚架固定。镜头不动，只有他呼出的雾气和摘手套的动作在画面里变化；在他指尖停住的那一拍开始极慢推近约二十厘米，触到花瓣时停住，停在花瓣颤动的画面上。";
   const direction = "全片以固定机位为主，只在他伸手的一刻让镜头动一次。50mm 平视，贴近人的观看距离。光只来自温室破损的顶窗，冷的硬侧光，阴影不补。";
   const shotPrompt = "穿白色旧宇航服的宇航员停在一株花前，隔着起雾的面罩看了两秒，慢慢摘下右手手套。温室顶窗破口投下一道冷的硬侧光，只照亮他的手和花瓣边缘，其余沉在阴影里。固定机位，50mm 平视中景，人物在画面右侧，花在左前景虚焦。";
-  const rich = structuredClone(storyPackage);
+  const rich = structuredClone(storyWithShots(3));
   rich.story.direction = direction;
   rich.shots[0] = { ...rich.shots[0], camera, prompt: shotPrompt };
   mockProvider(t, () => Response.json({ choices: [{ message: { content: JSON.stringify(rich) } }] }));
@@ -505,6 +562,27 @@ test("scoped input rejects stale references and sends no images for plain text",
   assert.equal((await runGenerate({ ...scoped, idea: "镜头固定，水面恢复平静。" })).status, 200);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.messages[1].content.length, 1);
+});
+
+test("long storyboards keep each image anchor inside the shots for its input paragraph", async t => {
+  const calls = mockProvider(t, (_url, brief) => providerReplies["chat/completions"](
+    brief.includes("附件依次对应") ? { visualDetails: "温室的门有灰白色金属门框。" } : storyWithShots(6),
+  ));
+  await saveConfig();
+  const result = await runGenerate({
+    duration: 30,
+    referenceScope: "scenes",
+    referenceImages: [{ number: 2, data: PNG }],
+    idea: "宇航员走进 @图片2 的温室。\n他伸手碰花，最后抬头。",
+  });
+  assert.equal(result.status, 200);
+  assert.equal(calls.length, 2);
+  const final = calls[1].body.messages[1].content;
+  assert.equal(final.length, 1);
+  assert.match(final[0].text, /第 1 段（第 1–3 镜）｜宇航员走进 温室。\n仅此段使用的可见特征：温室的门有灰白色金属门框。/);
+  assert.match(final[0].text, /第 2 段（第 4–6 镜）｜他伸手碰花，最后抬头。\n本段按文字生成。/);
+  assert.match(final[0].text, /可见特征限于所属段落指定的镜头/);
+  assert.doesNotMatch(final[0].text, /@图片/);
 });
 
 test("a scoped model reply containing an unresolved image marker is rejected", async t => {
