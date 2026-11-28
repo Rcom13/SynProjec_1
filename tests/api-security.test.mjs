@@ -3,8 +3,9 @@ import test from "node:test";
 import { fakeRateLimitDb, workerEnv } from "./helpers/frame-modules.mjs";
 
 const security = await import("../app/api-security.ts");
-const { remoteImageAsDataUrl, safeBflPollingUrl } = await import("../app/remote-image.ts");
-const { isSameOriginComfyRequest } = await import("../worker/comfy-origin.ts");
+const { MODEL_PROVIDERS, resolveProvider } = await import("../app/model-providers.ts");
+const { chatGPTSignInPath, chatGPTSignOutPath } = await import("../app/chatgpt-auth.ts");
+const { CONTENT_SECURITY_POLICY, secureResponse } = await import("../worker/security-headers.ts");
 
 const SITE = "https://frame.example.com";
 
@@ -39,30 +40,6 @@ test("isSafePublicHttps accepts only plain public HTTPS addresses", () => {
     "",
   ]) {
     assert.equal(security.isSafePublicHttps(blocked), false, blocked);
-  }
-});
-
-test("safeRemoteHttps allows signed result links but keeps the address checks", () => {
-  const runway = "https://dnznrvs05pmza.cloudfront.net/outputs/image.png?_jwt=eyJhbGciOi.payload.sig";
-  const bfl = "https://delivery-us1.bfl.ai/results/ab/cd/sample.jpeg?se=2026-11-28T10%3A00%3A00Z&sig=abc%2Bdef";
-  assert.equal(security.safeRemoteHttps(runway), runway);
-  assert.equal(security.safeRemoteHttps(bfl), bfl);
-  assert.equal(security.safeRemoteHttps("https://cdn.example.com/a.png"), "https://cdn.example.com/a.png");
-
-  for (const blocked of [
-    "https://cdn.example.com/a.png?x=1#frag",
-    "https://169.254.169.254/latest/meta-data?token=1",
-    "https://localhost/a.png?sig=1",
-    "http://cdn.example.com/a.png?sig=1",
-    "https://user:pw@cdn.example.com/a.png?sig=1",
-    "https://cdn.example.com:8443/a.png?sig=1",
-    "",
-    "   ",
-    null,
-    undefined,
-    42,
-  ]) {
-    assert.equal(security.safeRemoteHttps(blocked), null, String(blocked));
   }
 });
 
@@ -181,76 +158,60 @@ test("apiReply labels errors with a code and request id and never caches", async
   assert.equal((await security.apiReply({ error: "x" }, 502).json()).code, "SYS-5001");
 });
 
-const imageResponse = (body = new Uint8Array([137, 80, 78, 71]), headers = { "content-type": "image/png" }, status = 200) => new Response(body, { status, headers });
+test("resolveProvider trusts the selected provider and only inspects the host for custom endpoints", () => {
+  assert.equal(resolveProvider("openai", "https://api.openai.com/v1").protocol, "openai");
+  assert.equal(resolveProvider("anthropic", "https://api.anthropic.com/v1").protocol, "anthropic");
+  assert.equal(resolveProvider("gemini", "https://generativelanguage.googleapis.com/v1beta").protocol, "gemini");
+  assert.equal(resolveProvider("openrouter", "https://openrouter.ai/api/v1").id, "openrouter");
 
-test("remoteImageAsDataUrl downloads signed provider results", async () => {
-  const requested = [];
-  const fetchImpl = async (url, init) => { requested.push({ url, redirect: init.redirect }); return imageResponse(); };
-  const signed = "https://dnznrvs05pmza.cloudfront.net/outputs/image.png?_jwt=token.payload.sig";
+  const gateway = resolveProvider("custom", "https://gateway.example.com/v1");
+  assert.equal(gateway.id, "custom");
+  assert.equal(gateway.protocol, "openai-compatible");
+  assert.equal(resolveProvider("custom", "https://API.Anthropic.com/v1").id, "anthropic");
+  assert.equal(resolveProvider("custom", "https://anthropic.com.evil.example.com/v1").id, "custom");
+  assert.equal(resolveProvider("custom", "not a url").id, "custom");
+  assert.equal(resolveProvider("custom", "").id, "custom");
 
-  assert.equal(await remoteImageAsDataUrl(signed, fetchImpl), "data:image/png;base64,iVBORw==");
-  assert.deepEqual(requested, [{ url: signed, redirect: "manual" }]);
-});
-
-test("remoteImageAsDataUrl follows safe redirects and refuses unsafe ones", async () => {
-  const hops = {
-    "https://cdn.example.com/start?sig=1": new Response(null, { status: 302, headers: { location: "/final.webp?sig=2" } }),
-    "https://cdn.example.com/final.webp?sig=2": imageResponse(new Uint8Array([1, 2, 3]), { "content-type": "image/webp; charset=binary" }),
-  };
-  assert.equal(await remoteImageAsDataUrl("https://cdn.example.com/start?sig=1", async url => hops[url]), "data:image/webp;base64,AQID");
-
-  const toMetadata = async () => new Response(null, { status: 302, headers: { location: "https://169.254.169.254/latest/meta-data?x=1" } });
-  let calls = 0;
-  await assert.rejects(remoteImageAsDataUrl("https://cdn.example.com/a.png", async (...args) => { calls += 1; return toMetadata(...args); }), /IMAGE_URL_UNSAFE/);
-  assert.equal(calls, 1, "the private address is never requested");
-
-  await assert.rejects(remoteImageAsDataUrl("https://10.0.0.8/a.png?sig=1", async () => imageResponse()), /IMAGE_URL_UNSAFE/);
-  await assert.rejects(remoteImageAsDataUrl("https://cdn.example.com/a.png", async () => new Response(null, { status: 302 })), /IMAGE_REDIRECT_INVALID/);
-  await assert.rejects(remoteImageAsDataUrl("https://cdn.example.com/a.png", async url => new Response(null, { status: 302, headers: { location: `${url}0` } })), /IMAGE_REDIRECT_LIMIT/);
-});
-
-test("remoteImageAsDataUrl rejects failed, non-image, and oversized downloads", async () => {
-  const url = "https://cdn.example.com/a.png?sig=1";
-  await assert.rejects(remoteImageAsDataUrl(url, async () => imageResponse(null, {}, 403)), /IMAGE_DOWNLOAD_FAILED/);
-  await assert.rejects(remoteImageAsDataUrl(url, async () => imageResponse("<svg/>", { "content-type": "image/svg+xml" })), /IMAGE_FORMAT_INVALID/);
-  await assert.rejects(remoteImageAsDataUrl(url, async () => imageResponse("<html>", { "content-type": "text/html" })), /IMAGE_FORMAT_INVALID/);
-  await assert.rejects(remoteImageAsDataUrl(url, async () => imageResponse(new Uint8Array(4), { "content-type": "image/png", "content-length": String(21 * 1024 * 1024) })), /IMAGE_TOO_LARGE/);
-  await assert.rejects(remoteImageAsDataUrl(url, async () => imageResponse(new Uint8Array(20 * 1024 * 1024 + 1))), /IMAGE_TOO_LARGE/);
-});
-
-test("safeBflPollingUrl accepts Black Forest Labs polling links with their query", () => {
-  const polling = "https://api.us1.bfl.ai/v1/get_result?id=3f1c9a52-7d2e-4b6a-9c1d-0e5f8a7b6c4d";
-  assert.equal(safeBflPollingUrl(polling), polling);
-  assert.equal(safeBflPollingUrl("https://bfl.ai/v1/get_result?id=1"), "https://bfl.ai/v1/get_result?id=1");
-  for (const blocked of ["https://api.bfl.ai.evil.example.com/v1/get_result?id=1", "https://evilbfl.ai/v1/get_result?id=1", "http://api.bfl.ai/v1/get_result?id=1", "https://api.bfl.ai/v1/get_result?id=1#x", ""]) {
-    assert.equal(safeBflPollingUrl(blocked), null, blocked);
+  // Every official provider is reachable over public HTTPS and pinned to its own host.
+  for (const provider of MODEL_PROVIDERS.filter(item => item.id !== "custom")) {
+    assert.equal(security.isSafePublicHttps(provider.baseUrl), true, provider.id);
+    assert.equal(resolveProvider("custom", provider.baseUrl).id, provider.id);
   }
 });
 
-test("the ComfyUI proxy only serves same-origin browser requests", () => {
-  const request = (method, headers, path = "/comfy/api/prompt") => new Request(`${SITE}${path}`, { method, headers });
-
-  // Requests made by the embedded ComfyUI frontend.
-  assert.equal(isSameOriginComfyRequest(request("POST", { "sec-fetch-site": "same-origin", origin: SITE })), true);
-  assert.equal(isSameOriginComfyRequest(request("POST", { origin: SITE })), true);
-  assert.equal(isSameOriginComfyRequest(request("GET", { "sec-fetch-site": "same-origin" }, "/comfy/api/object_info")), true);
-  assert.equal(isSameOriginComfyRequest(request("GET", { upgrade: "websocket", origin: SITE }, "/comfy/ws")), true);
-  // A person opening an output link directly, and browsers that send no fetch metadata on reads.
-  assert.equal(isSameOriginComfyRequest(request("GET", { "sec-fetch-site": "none" }, "/comfy/api/view?filename=a.png")), true);
-  assert.equal(isSameOriginComfyRequest(request("GET", {}, "/comfy/api/view?filename=a.png")), true);
-
-  for (const [method, headers, path] of [
-    ["POST", { "sec-fetch-site": "cross-site", origin: "https://evil.example.com" }],
-    ["POST", { origin: "https://evil.example.com" }],
-    ["POST", { "sec-fetch-site": "same-site", origin: "https://sibling.example.com" }],
-    ["POST", { "sec-fetch-site": "none" }],
-    ["POST", {}],
-    ["DELETE", { origin: "null" }],
-    ["GET", { "sec-fetch-site": "cross-site" }, "/comfy/api/view?filename=a.png"],
-    ["GET", { upgrade: "websocket", origin: "https://evil.example.com" }, "/comfy/ws"],
-    ["GET", { upgrade: "websocket" }, "/comfy/ws"],
-    ["GET", { upgrade: "websocket", "sec-fetch-site": "none" }, "/comfy/ws"],
-  ]) {
-    assert.equal(isSameOriginComfyRequest(request(method, headers, path)), false, `${method} ${JSON.stringify(headers)}`);
+test("sign-in and sign-out links only return to pages on this site", () => {
+  assert.equal(chatGPTSignInPath("/"), "/signin-with-chatgpt?return_to=%2F");
+  assert.equal(chatGPTSignInPath("/?draft=1#result"), "/signin-with-chatgpt?return_to=%2F%3Fdraft%3D1%23result");
+  assert.equal(chatGPTSignOutPath(), "/signout-with-chatgpt?return_to=%2F");
+  for (const hostile of ["https://evil.example.com/", "//evil.example.com/", "/\\evil.example.com", "javascript:alert(1)", "evil", "/signin-with-chatgpt", "/signout-with-chatgpt?x=1", "/callback"]) {
+    assert.equal(chatGPTSignInPath(hostile), "/signin-with-chatgpt?return_to=%2F", hostile);
   }
+});
+
+test("every response carries the security headers and a same-origin-only policy", async () => {
+  const page = secureResponse(new Response("<html></html>", { headers: { "content-type": "text/html; charset=utf-8" } }), new URL(`${SITE}/`));
+  assert.equal(await page.text(), "<html></html>");
+  assert.equal(page.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+  assert.match(page.headers.get("strict-transport-security"), /max-age=31536000/);
+  assert.match(page.headers.get("permissions-policy"), /camera=\(\).*microphone=\(\).*clipboard-write=\(self\)/);
+  assert.equal(page.headers.get("cache-control"), "no-store", "pages are never cached");
+
+  const directives = Object.fromEntries(CONTENT_SECURITY_POLICY.split("; ").map(item => { const [name, ...values] = item.split(" "); return [name, values]; }));
+  assert.deepEqual(directives["default-src"], ["'self'"]);
+  assert.deepEqual(directives["connect-src"], ["'self'"], "the browser only talks to this site");
+  assert.deepEqual(directives["frame-src"], ["'none'"]);
+  assert.deepEqual(directives["frame-ancestors"], ["'none'"]);
+  assert.deepEqual(directives["object-src"], ["'none'"]);
+  assert.ok(!CONTENT_SECURITY_POLICY.includes("unsafe-eval"));
+  assert.ok(!/\bhttps:|\bwss:/.test(CONTENT_SECURITY_POLICY), "no blanket third-party sources");
+
+  const api = secureResponse(Response.json({ ok: true }, { status: 201, headers: { "cache-control": "public, max-age=60" } }), new URL(`${SITE}/api/generate`));
+  assert.equal(api.status, 201);
+  assert.equal(api.headers.get("cache-control"), "no-store");
+  const asset = secureResponse(new Response("body{}", { headers: { "content-type": "text/css" } }), new URL(`${SITE}/assets/app.css`));
+  assert.equal(asset.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(asset.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
 });

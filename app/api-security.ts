@@ -78,17 +78,6 @@ export function isSafePublicHttps(value:string){
   }catch{return false}
 }
 
-// Provider result links are usually signed (query-string tokens), so the query is allowed here.
-// The address itself must still pass the full public-HTTPS check, and fragments are refused.
-export function safeRemoteHttps(value:unknown){
-  if(typeof value!=="string"||!value.trim())return null;
-  try{
-    const url=new URL(value);if(url.hash)return null;
-    const addressOnly=new URL(url.toString());addressOnly.search="";
-    return isSafePublicHttps(addressOnly.toString())?url.toString():null;
-  }catch{return null}
-}
-
 export function matchesTrustedProviderHost(value:string,officialBaseUrl:string){
   if(!isSafePublicHttps(value))return false;
   if(!officialBaseUrl)return true;

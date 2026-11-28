@@ -27,21 +27,14 @@ const focusedPackage = {
   }],
 };
 
-test("module 01 applies the narrative-first skill contract", async () => {
-  const [focus, route, skill] = await Promise.all([
+// How the generation route uses these rules is exercised in api-routes.test.mjs.
+test("the narrative-first skill and the app share one contract", async () => {
+  const [focus, skill] = await Promise.all([
     source("../app/narrative-first.ts"),
-    source("../app/api/generate/route.ts"),
     source("../skills/frame-narrative-first/SKILL.md"),
   ]);
 
   assert.match(focus, /先锁定五项事实/);
-  assert.match(focus, /compactStoryPackage/);
-  assert.match(focus, /NarrativeQuality/);
-  assert.match(route, /NARRATIVE_FIRST_SYSTEM/);
-  assert.match(route, /isStory\?5200/);
-  assert.match(route, /不可偏离的创作合同/);
-  assert.match(route, /const focused = compactStoryPackage\(parsed, locale,/);
-  assert.match(route, /quality: focused\.quality/);
   assert.match(skill, /character → action → target\/obstacle → visible consequence/);
   assert.match(skill, /five-field intent contract/);
 });

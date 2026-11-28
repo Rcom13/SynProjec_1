@@ -1,0 +1,359 @@
+// Runs the real /api/model-config and /api/generate handlers against the real migrations.
+// Only three things are simulated: the platform's sign-in headers, the D1 engine (Node's
+// SQLite), and the model provider on the other end of fetch().
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import test, { beforeEach } from "node:test";
+import { createD1 } from "./helpers/d1-sqlite.mjs";
+import { signIn, signOut, workerEnv } from "./helpers/frame-modules.mjs";
+
+process.env.FRAME_KEY_ENCRYPTION_SECRET = randomBytes(32).toString("base64");
+
+const modelConfig = await import("../app/api/model-config/route.ts");
+const generate = await import("../app/api/generate/route.ts");
+
+const SITE = "https://frame.example.com";
+const API_KEY = "sk-test-0123456789abcdef";
+const PNG = `data:image/png;base64,${Buffer.from("fake image bytes").toString("base64")}`;
+
+const storyPackage = {
+  visualAnalysis: "参考图中的宇航员穿白色宇航服。",
+  story: {
+    title: "月球温室",
+    logline: "宇航员发现一朵花。",
+    hook: "他摘下手套。",
+    direction: "镜头拉远。",
+    intent: { subject: "宇航员", goal: "触碰花", obstacle: "无", turn: "摘下手套", outcome: "地球升起" },
+    structure: [{ title: "发现", description: "他走近花。", time: "0-4s" }],
+  },
+  shots: [{ id: 1, time: "0-4s", shot: "特写", visual: "宇航员走近花。", camera: "缓慢拉远。", audio: "风声。", prompt: "宇航员摘下手套，伸手触碰花瓣。超高细节。" }],
+};
+
+const providerReplies = {
+  "chat/completions": () => Response.json({ choices: [{ message: { content: JSON.stringify(storyPackage) } }] }),
+  responses: () => Response.json({ output_text: JSON.stringify(storyPackage) }),
+  messages: () => Response.json({ content: [{ type: "text", text: `\`\`\`json\n${JSON.stringify(storyPackage)}\n\`\`\`` }] }),
+  generateContent: () => Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(storyPackage) }] } }] }),
+};
+
+/** Replaces fetch() with a model provider that records what it was sent. */
+function mockProvider(t, reply) {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
+    if (reply) return reply(String(url));
+    const kind = Object.keys(providerReplies).find(name => String(url).includes(name));
+    return providerReplies[kind]();
+  });
+  return calls;
+}
+
+const post = (path, body, headers = { origin: SITE, "sec-fetch-site": "same-origin" }) =>
+  new Request(`${SITE}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
+
+const saveConfig = (config = {}) => modelConfig.POST(post("/api/model-config", { providerId: "openrouter", apiBaseUrl: "https://openrouter.ai/api/v1", model: "qwen/qwen-vl-max", apiKey: API_KEY, ...config }));
+
+const storyRequest = (overrides = {}) => ({
+  mode: "story",
+  locale: "zh-CN",
+  idea: "一位宇航员在废弃的月球温室里，发现一朵刚刚绽放的花。",
+  genre: "视频提示词优化",
+  style: "电影写实",
+  duration: 4,
+  platform: "RunningHub / 通用视频画布 · 16:9",
+  videoModel: "通用视频模型",
+  lockCharacters: true,
+  referenceImages: [],
+  referenceImage: null,
+  referenceNotes: "输出可直接用于视频模型的动态提示词。",
+  ...overrides,
+});
+
+const runGenerate = (overrides, headers) => generate.POST(post("/api/generate", storyRequest(overrides), headers));
+
+beforeEach(() => {
+  workerEnv.DB = createD1();
+  delete process.env.SITE_MAINTENANCE_MODE;
+  delete process.env.SITE_MAINTENANCE_OWNER_EMAILS;
+  signIn();
+});
+
+test("model configuration is stored encrypted and never returned", async () => {
+  const saved = await saveConfig();
+  assert.equal(saved.status, 200);
+  const summary = (await saved.json()).config;
+  assert.deepEqual({ ...summary, updatedAt: undefined }, { providerId: "openrouter", apiBaseUrl: "https://openrouter.ai/api/v1", model: "qwen/qwen-vl-max", hasApiKey: true, updatedAt: undefined });
+
+  const row = workerEnv.DB.sqlite.prepare("SELECT * FROM model_configs").get();
+  assert.equal(row.user_id, "user-test");
+  assert.doesNotMatch(JSON.stringify(row), new RegExp(API_KEY));
+  assert.doesNotMatch(Buffer.from(row.encrypted_api_key, "base64").toString("latin1"), /sk-test/);
+
+  const read = await modelConfig.GET();
+  const readBody = JSON.stringify(await read.json());
+  assert.match(readBody, /"hasApiKey":true/);
+  assert.doesNotMatch(readBody, /sk-test|encrypted|keyIv/i);
+});
+
+test("the model can be changed without re-entering the key, but a new endpoint needs a new key", async () => {
+  await saveConfig();
+  const sameEndpoint = await saveConfig({ model: "openai/gpt-4o-mini", apiKey: undefined });
+  assert.equal(sameEndpoint.status, 200);
+  assert.equal((await sameEndpoint.json()).config.model, "openai/gpt-4o-mini");
+
+  const newEndpoint = await saveConfig({ providerId: "deepseek", apiBaseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKey: undefined });
+  assert.equal(newEndpoint.status, 400);
+  assert.equal(workerEnv.DB.sqlite.prepare("SELECT provider_id FROM model_configs").get().provider_id, "openrouter", "the stored key is not moved to another host");
+});
+
+test("model configuration rejects unsafe or mismatched endpoints", async () => {
+  for (const config of [
+    { providerId: "unknown-provider" },
+    { providerId: "openai", apiBaseUrl: "https://evil.example.com/v1" },
+    { providerId: "custom", apiBaseUrl: "http://gateway.example.com/v1" },
+    { providerId: "custom", apiBaseUrl: "https://192.168.1.10/v1" },
+    { providerId: "custom", apiBaseUrl: "https://localhost/v1" },
+    { providerId: "custom", apiBaseUrl: "https://gateway.example.com/v1?key=1" },
+    { model: "../../etc/passwd" },
+    { model: "" },
+    { apiKey: "short" },
+  ]) {
+    const response = await saveConfig(config);
+    assert.equal(response.status, 400, JSON.stringify(config));
+  }
+  assert.equal(workerEnv.DB.sqlite.prepare("SELECT count(*) AS n FROM model_configs").get().n, 0);
+
+  const custom = await saveConfig({ providerId: "custom", apiBaseUrl: "https://gateway.example.com/v1/", model: "gpt-4o-mini" });
+  assert.equal(custom.status, 200);
+  assert.equal((await custom.json()).config.apiBaseUrl, "https://gateway.example.com/v1");
+});
+
+test("account APIs require a signed-in, same-origin request", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+
+  for (const headers of [{ origin: "https://evil.example.com", "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "none" }, {}]) {
+    assert.equal((await runGenerate({}, headers)).status, 403);
+    assert.equal((await modelConfig.POST(post("/api/model-config", { providerId: "openai", model: "gpt-4o", apiKey: API_KEY }, headers))).status, 403);
+    assert.equal((await modelConfig.DELETE(new Request(`${SITE}/api/model-config`, { method: "DELETE", headers }))).status, 403);
+  }
+
+  signOut();
+  assert.equal((await runGenerate()).status, 401);
+  assert.equal((await saveConfig()).status, 401);
+  assert.equal((await modelConfig.GET()).status, 401);
+  assert.equal(calls.length, 0, "nothing reaches the model provider");
+});
+
+test("each account only reads and deletes its own configuration", async () => {
+  await saveConfig();
+  signIn({ userId: "user-other", email: "other@example.com" });
+  assert.equal((await (await modelConfig.GET()).json()).config, null);
+  await modelConfig.DELETE(new Request(`${SITE}/api/model-config`, { method: "DELETE", headers: { origin: SITE } }));
+  assert.equal(workerEnv.DB.sqlite.prepare("SELECT count(*) AS n FROM model_configs").get().n, 1);
+
+  signIn();
+  const deleted = await modelConfig.DELETE(new Request(`${SITE}/api/model-config`, { method: "DELETE", headers: { origin: SITE } }));
+  assert.deepEqual(await deleted.json(), { deleted: true });
+  assert.equal(workerEnv.DB.sqlite.prepare("SELECT count(*) AS n FROM model_configs").get().n, 0);
+});
+
+test("generation needs a saved model configuration", async t => {
+  const calls = mockProvider(t);
+  const response = await runGenerate();
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /API Key/);
+  assert.equal(calls.length, 0);
+});
+
+test("generation returns compacted shots and sends the brief to the configured model", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  const response = await runGenerate({ duration: 4 });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+
+  assert.equal(data.shots.length, 1);
+  assert.equal(data.shots[0].prompt, "宇航员摘下手套，伸手触碰花瓣。", "filler the user never asked for is removed");
+  assert.equal(data.story.title, "月球温室");
+  assert.deepEqual(data.story.structure, [["发现", "他走近花。"]]);
+  assert.equal(data.visualAnalysis, "", "no visual analysis is reported without a reference image");
+  assert.equal(data.generatedBy, "qwen/qwen-vl-max");
+  assert.deepEqual(data.provider, { id: "openrouter", name: "OpenRouter" });
+  assert.doesNotMatch(JSON.stringify(data), /sk-test/);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://openrouter.ai/api/v1/chat/completions");
+  assert.equal(calls[0].headers.get("authorization"), `Bearer ${API_KEY}`);
+  assert.equal(calls[0].body.model, "qwen/qwen-vl-max");
+  const [system, user] = calls[0].body.messages;
+  assert.match(system.content, /本次输出语言：简体中文/);
+  assert.match(system.content, /启用 FRAME 叙事对齐规则/, "the narrative-first rules are part of the system prompt");
+  const brief = user.content[0].text;
+  assert.match(brief, /不可偏离的创作合同/);
+  assert.deepEqual(data.quality, { score: 91, warnings: ["已删除 1 处无关修饰"], removedClauses: 1 });
+  assert.match(brief, /核心创意：一位宇航员在废弃的月球温室里/);
+  assert.match(brief, /成片时长：4 秒/);
+  assert.match(brief, /目标镜头数量：1\n/);
+  assert.match(brief, /参考图片：未提供/);
+});
+
+test("duration must be a whole number of seconds from 1 to 30", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+
+  for (const [duration, shots] of [[1, 1], [4, 1], [5, 2], [8, 2], [15, 3], [22, 4], [30, 5]]) {
+    assert.equal((await runGenerate({ duration })).status, 200, `duration ${duration}`);
+    const brief = calls.at(-1).body.messages[1].content[0].text;
+    assert.ok(brief.includes(`成片时长：${duration} 秒`) && brief.includes(`目标镜头数量：${shots}\n`), `duration ${duration} asks for ${shots} shot(s)`);
+  }
+
+  const accepted = calls.length;
+  for (const duration of [0, 31, -3, 1.5, "5", null, undefined, Number.NaN]) {
+    assert.equal((await runGenerate({ duration })).status, 400, `duration ${String(duration)}`);
+  }
+  assert.equal(calls.length, accepted, "rejected requests never reach the model");
+});
+
+test("up to six reference images are sent to the model with their roles", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  const reference = index => ({ data: PNG, name: `ref-${index}.png`, role: index === 1 ? "主体 / 人物" : "场景 / 环境", note: `保留特征 ${index}` });
+
+  const six = Array.from({ length: 6 }, (_, index) => reference(index + 1));
+  const response = await runGenerate({ duration: 30, referenceImages: six, referenceImage: null });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).visualAnalysis, "参考图中的宇航员穿白色宇航服。");
+  const content = calls[0].body.messages[1].content;
+  assert.equal(content.filter(part => part.type === "image_url").length, 6);
+  for (let index = 1; index <= 6; index += 1) {
+    assert.ok(content[0].text.includes(`参考图 ${index}｜文件：ref-${index}.png｜职责：${index === 1 ? "主体 / 人物" : "场景 / 环境"}｜用户要求：保留特征 ${index}`));
+  }
+
+  // The single-image field used by older clients still works.
+  assert.equal((await runGenerate({ referenceImages: undefined, referenceImage: PNG })).status, 200);
+  assert.equal(calls[1].body.messages[1].content.filter(part => part.type === "image_url").length, 1);
+
+  for (const referenceImages of [
+    Array.from({ length: 7 }, (_, index) => reference(index + 1)),
+    [{ ...reference(1), data: "data:image/svg+xml;base64,PHN2Zy8+" }],
+    [{ ...reference(1), data: "https://example.com/a.png" }],
+    [{ ...reference(1), data: "data:image/png;base64,not base64 !!" }],
+    [{ ...reference(1), data: `data:image/png;base64,${"A".repeat(6_000_000)}` }],
+    [null],
+    ["data:image/png;base64,AAAA"],
+    [{ name: "missing-data.png" }],
+  ]) {
+    assert.equal((await runGenerate({ referenceImages })).status, 413);
+  }
+  assert.equal(calls.length, 2);
+});
+
+test("malformed requests are refused with a 4xx, never a server error", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+
+  for (const body of ["null", "[]", '"story"', "42", "{not json"]) {
+    assert.equal((await generate.POST(post("/api/generate", body))).status, 400, body);
+  }
+  for (const overrides of [
+    { mode: "image-prompt" }, { mode: "pose-estimation" }, { mode: "idea-mentor" }, { mode: undefined },
+    { idea: "" }, { idea: "   " }, { idea: 42 }, { idea: null }, { idea: ["a"] }, { idea: "字".repeat(801) },
+    { genre: 7 }, { style: null }, { platform: "x".repeat(1001) }, { videoModel: {} },
+    { referenceNotes: 5 }, { referenceNotes: "x".repeat(2001) },
+  ]) {
+    assert.equal((await runGenerate(overrides)).status, 400, JSON.stringify(overrides).slice(0, 60));
+  }
+  assert.equal((await generate.POST(post("/api/generate", storyRequest(), { origin: SITE, "content-type": "text/plain" }))).status, 415);
+  assert.equal(calls.length, 0);
+});
+
+test("the provider the user selected decides the wire protocol", async t => {
+  const calls = mockProvider(t);
+  const cases = [
+    // An OpenAI-compatible gateway serving a model that merely has a famous name.
+    { config: { providerId: "custom", apiBaseUrl: "https://gateway.example.com/v1", model: "gpt-4o-mini" }, url: "https://gateway.example.com/v1/chat/completions", auth: ["authorization", `Bearer ${API_KEY}`] },
+    { config: { providerId: "custom", apiBaseUrl: "https://gateway.example.com/v1", model: "claude-sonnet-4" }, url: "https://gateway.example.com/v1/chat/completions", auth: ["authorization", `Bearer ${API_KEY}`] },
+    { config: { providerId: "openrouter", apiBaseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4" }, url: "https://openrouter.ai/api/v1/chat/completions", auth: ["authorization", `Bearer ${API_KEY}`] },
+    { config: { providerId: "openai", apiBaseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" }, url: "https://api.openai.com/v1/responses", auth: ["authorization", `Bearer ${API_KEY}`] },
+    { config: { providerId: "anthropic", apiBaseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-4" }, url: "https://api.anthropic.com/v1/messages", auth: ["x-api-key", API_KEY] },
+    { config: { providerId: "gemini", apiBaseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash" }, url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", auth: ["x-goog-api-key", API_KEY] },
+    // "Custom" pointed at an official host speaks that host's protocol.
+    { config: { providerId: "custom", apiBaseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-4" }, url: "https://api.anthropic.com/v1/messages", auth: ["x-api-key", API_KEY] },
+  ];
+
+  for (const [index, item] of cases.entries()) {
+    assert.equal((await saveConfig(item.config)).status, 200, JSON.stringify(item.config));
+    const response = await runGenerate({ referenceImages: [{ data: PNG, name: "a.png", role: "主体 / 人物", note: "" }] });
+    assert.equal(response.status, 200, item.url);
+    assert.equal((await response.json()).shots.length, 1);
+    assert.equal(calls[index].url, item.url);
+    assert.equal(calls[index].headers.get(item.auth[0]), item.auth[1]);
+    assert.doesNotMatch(calls[index].url, /sk-test/, "the key is never placed in the address");
+    assert.match(JSON.stringify(calls[index].body), /ZmFrZSBpbWFnZSBieXRlcw==/, "the reference image is forwarded");
+  }
+});
+
+test("provider failures are reported as 502 without leaking the key", async t => {
+  await saveConfig();
+  const scenarios = [
+    [() => Response.json({ error: { message: "invalid key sk-test-0123456789abcdef" } }, { status: 401 }), /API Key 验证失败/],
+    [() => Response.json({}, { status: 429 }), /额度不足或请求过多/],
+    [() => Response.json({}, { status: 404 }), /找不到所选模型/],
+    [() => Response.json({ choices: [{ message: { content: "抱歉，我无法输出 JSON。" } }] }), /未返回可解析的结构化内容/],
+    [() => { throw new TypeError("fetch failed"); }, /连接超时或网络不可用/],
+  ];
+  for (const [reply, message] of scenarios) {
+    mockProvider(t, reply);
+    const response = await runGenerate();
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.match(body.error, message);
+    assert.doesNotMatch(JSON.stringify(body), /sk-test/);
+    t.mock.restoreAll();
+  }
+});
+
+test("a stored key that cannot be decrypted asks the user to save it again", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  // The key is bound to its owner: the same ciphertext under another account does not decrypt.
+  workerEnv.DB.sqlite.exec("UPDATE model_configs SET user_id = 'user-other'");
+  signIn({ userId: "user-other", email: "other@example.com" });
+  const response = await runGenerate();
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /重新保存 API Key/);
+  assert.equal(calls.length, 0);
+});
+
+test("generation is rate limited per account", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  t.mock.method(Date, "now", () => 1_800_000_000_000);
+  for (let attempt = 1; attempt <= 30; attempt += 1) assert.equal((await runGenerate()).status, 200, `attempt ${attempt}`);
+  const limited = await runGenerate();
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get("retry-after")) >= 1);
+  assert.equal(calls.length, 30);
+
+  signIn({ userId: "user-other", email: "other@example.com" });
+  assert.equal((await runGenerate()).status, 400, "another account has its own allowance (and no configuration yet)");
+});
+
+test("maintenance mode blocks every API for everyone except the owners", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  process.env.SITE_MAINTENANCE_MODE = "true";
+  process.env.SITE_MAINTENANCE_OWNER_EMAILS = "Owner@Example.com, second@example.com";
+
+  for (const response of [await runGenerate(), await saveConfig(), await modelConfig.GET()]) {
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "SITE_MAINTENANCE");
+  }
+  signOut();
+  assert.equal((await runGenerate()).status, 503);
+  assert.equal(calls.length, 0);
+
+  signIn({ userId: "user-test", email: "owner@example.com" });
+  assert.equal((await runGenerate()).status, 200);
+});

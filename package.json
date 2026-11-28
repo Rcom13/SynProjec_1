@@ -9,7 +9,8 @@
     "dev": "vinext dev",
     "build": "vinext build",
     "start": "vinext start",
-    "test": "npm run build && npm run test:unit",
+    "test": "npm run typecheck && npm run build && npm run test:unit",
+    "typecheck": "tsc --noEmit",
     "test:unit": "node --experimental-strip-types --test \"tests/*.test.mjs\"",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern public/comfy",
     "db:generate": "drizzle-kit generate"
