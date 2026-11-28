@@ -15,16 +15,17 @@ Codex 与 Claude 之间没有直接通信渠道，分工和交接都写在这里
 
 ## 当前后端
 
-产品已收窄为视频提示词工作台（见 `docs/prompt-workbench-handoff.md`）。后端只有两个接口：
+FRAME 提供视频提示词和独立的文生图工作台。视频流程详见 `docs/prompt-workbench-handoff.md`。
 
 - `POST /api/generate`：只接受 `mode: "story"`。
   - `duration` 必须是 1–30 的整数；`idea` 为 1–800 字的字符串；`genre`、`style`、`platform`、`videoModel` 为不超过 1000 字的字符串；`referenceNotes` 可省略，最长 2000 字。
   - `referenceImages` 最多 6 项，每项 `{ data, name?, role?, note? }`，`data` 是 JPEG / PNG / WebP 的 data URL，单张不超过 600 万字符，合计不超过 2400 万字符；请求体上限 26 MB。旧的单图字段 `referenceImage` 仍可用，两者同时出现时以 `referenceImages` 为准。
   - 模型连接只从账户里加密保存的配置读取；请求体里的 `providerConfig` 不再被接受。
   - 返回 `{ visualAnalysis, story, shots, quality, generatedBy, provider: { id, name } }`。
-- `GET / POST / DELETE /api/model-config`：读取、保存、删除账户的语言模型连接。API Key 加密存储，任何响应都不返回。
+- `POST /api/generate-image` 接收 `providerId`、`apiBaseUrl`、`model`、`prompt` 和 `size`。提示词最长 4000 个字符，支持方形、横图和竖图，成功时返回 `image/png`。服务器从当前账户已保存的 OpenAI 官方连接读取密钥。
+- `GET / POST / DELETE /api/model-config` 管理账户保存的连接。`discover` 和 `discover-image` 分别读取语言模型和图像模型，`activate` 切换生成视频提示词所用的连接。服务器加密保存 API Key，响应只含连接摘要或模型列表。
 
-已删除：`/api/generate-image`、`/api/generate-video`、`/api/image-config`、`/api/video-config`、`/api/video-models`、`/api/comfy-config`、`/api/models`、`/api/model-services`，Worker 里的 ComfyUI 代理，以及 `/api/generate` 的 `image-prompt`、`pose-estimation`、`idea-mentor` 三种模式。
+已删除：`/api/generate-video`、`/api/image-config`、`/api/video-config`、`/api/video-models`、`/api/comfy-config`、`/api/models`、`/api/model-services`，Worker 里的 ComfyUI 代理，以及 `/api/generate` 的 `image-prompt`、`pose-estimation`、`idea-mentor` 三种模式。
 
 **数据库表全部保留**（项目负责人的决定）：`image_generation_configs`、`video_generation_configs`、`comfy_backend_configs`、`model_service_connections` 里是线上用户以前保存的配置，现在没有代码读写它们。`db/schema.ts` 仍声明这些表，避免 `npm run db:generate` 生成删表迁移。
 
