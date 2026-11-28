@@ -33,7 +33,7 @@ npm run lint
 npm test
 ```
 
-`npm test` performs a production build and runs the product contract tests. Use `npm run db:generate` only after an intentional D1 schema change.
+`npm test` performs a production build and runs every `tests/*.test.mjs` file; `npm run test:unit` runs the tests without the build. Use `npm run db:generate` only after an intentional D1 schema change.
 
 ## Module 01 quality contract
 
@@ -44,7 +44,7 @@ The shared `skills/frame-narrative-first` contract requires every result to iden
 - 共享工作区：`C:\Users\WK\Desktop\Project`
 - GitHub：<https://github.com/Rcom13/SynProjec_1>
 - 线上 FRAME：<https://story-forge-cn.rjins.chatgpt.site>
-- 环境要求：Node.js 22.13 或更新版本，以及 npm。首次运行使用 `npm ci`，开发使用 `npm run dev`，验证使用 `npm test`。
+- 环境要求：Node.js 22.15 或更新版本（单元测试直接导入 TypeScript 源码；CI 使用 Node 24），以及 npm。首次运行使用 `npm ci`，开发使用 `npm run dev`，验证使用 `npm test`。
 - `.env.example` 只包含变量名；实际密钥与运行环境配置保留在本地或 Sites 中。数据库结构与迁移位于 `db/` 和 `drizzle/`。
 - 两位协作者开始修改前先阅读 `AGENTS.md`，并检查已有改动。
 

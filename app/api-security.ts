@@ -36,12 +36,17 @@ export async function readJsonBody<T>(request:Request,maxBytes:number):Promise<T
 
 function base64Url(bytes:Uint8Array){let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte);return btoa(binary).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"")}
 
+// Expired buckets are swept on a random sample of requests. Sampling by request (not by a hash of
+// the user) spreads the cleanup cost across everyone and guarantees the table is actually pruned.
+export const RATE_LIMIT_SWEEP_CHANCE=1/64;
+export function shouldSweepRateLimits(){return Math.random()<RATE_LIMIT_SWEEP_CHANCE}
+
 export async function enforceRateLimit(userId:string,scope:string,limit:number,windowSeconds:number){
   const now=Math.floor(Date.now()/1000);const windowStart=Math.floor(now/windowSeconds)*windowSeconds;const expiresAt=windowStart+windowSeconds;
   const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(userId)));
   const bucket=`${scope}:${base64Url(digest.slice(0,18))}:${windowStart}`;
   const row=await env.DB.prepare(`INSERT INTO api_rate_limits (bucket, count, expires_at) VALUES (?, 1, ?) ON CONFLICT(bucket) DO UPDATE SET count = count + 1 RETURNING count`).bind(bucket,expiresAt).first<{count:number}>();
-  if(digest[0]<4)await env.DB.prepare("DELETE FROM api_rate_limits WHERE expires_at < ?").bind(now-3600).run();
+  if(shouldSweepRateLimits())await env.DB.prepare("DELETE FROM api_rate_limits WHERE expires_at < ?").bind(now-3600).run().catch(()=>undefined);
   const count=Number(row?.count||1);
   if(count>limit)return apiReply({error:"请求过于频繁，请稍后再试。",retryAfter:Math.max(1,expiresAt-now)},429,{"Retry-After":String(Math.max(1,expiresAt-now))});
   return null;
@@ -71,6 +76,17 @@ export function isSafePublicHttps(value:string){
     if(!host.includes(".")&&!host.includes(":"))return false;
     return true;
   }catch{return false}
+}
+
+// Provider result links are usually signed (query-string tokens), so the query is allowed here.
+// The address itself must still pass the full public-HTTPS check, and fragments are refused.
+export function safeRemoteHttps(value:unknown){
+  if(typeof value!=="string"||!value.trim())return null;
+  try{
+    const url=new URL(value);if(url.hash)return null;
+    const addressOnly=new URL(url.toString());addressOnly.search="";
+    return isSafePublicHttps(addressOnly.toString())?url.toString():null;
+  }catch{return null}
 }
 
 export function matchesTrustedProviderHost(value:string,officialBaseUrl:string){

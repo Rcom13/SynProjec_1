@@ -2,7 +2,8 @@ import { getChatGPTUser } from "../../chatgpt-auth";
 import { maintenanceResponse } from "../../maintenance";
 import { getStoredImageGenerationConfig } from "../../../db/image-generation-config";
 import { imageGenerationProviderById } from "../../image-generation-providers";
-import { apiReply, enforceRateLimit, isSafePublicHttps, matchesTrustedProviderHost, readJsonBody, rejectCrossSiteMutation, RequestValidationError } from "../../api-security";
+import { apiReply, enforceRateLimit, matchesTrustedProviderHost, readJsonBody, rejectCrossSiteMutation, RequestValidationError } from "../../api-security";
+import { remoteImageAsDataUrl, safeBflPollingUrl } from "../../remote-image";
 
 export const dynamic="force-dynamic";
 
@@ -12,7 +13,6 @@ type GenerateBody={prompt?:string;workflow?:Workflow;aspect?:string;references?:
 
 const reply=apiReply;
 function dataImage(value:string){const match=value.match(/^data:(image\/(?:jpeg|png|webp));base64,([a-zA-Z0-9+/=\r\n]+)$/s);return match?{mediaType:match[1],data:match[2]}:null}
-function bytesToBase64(buffer:ArrayBuffer){const bytes=new Uint8Array(buffer);let binary="";for(let start=0;start<bytes.length;start+=8192)binary+=String.fromCharCode(...bytes.subarray(start,start+8192));return btoa(binary)}
 function taskToken(value:string){return btoa(value).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"")}
 function readTaskToken(value:string){try{const normalized=value.replace(/-/g,"+").replace(/_/g,"/");return atob(normalized+"=".repeat((4-normalized.length%4)%4))}catch{return""}}
 
@@ -20,25 +20,6 @@ function aspectRatio(value="1:1"){const match=value.match(/(21:9|16:9|9:16|4:3|1
 function openAiSize(aspect:string){const ratio=aspectRatio(aspect);return ratio==="9:16"?"1024x1536":ratio==="1:1"?"1024x1024":"1536x1024"}
 function runwayRatio(aspect:string){const ratio=aspectRatio(aspect);return{"16:9":"1920:1080","9:16":"1080:1920","1:1":"1080:1080","4:3":"1440:1080","21:9":"2112:912"}[ratio]||"1080:1080"}
 function bflSize(aspect:string){const ratio=aspectRatio(aspect);return{"16:9":{width:1536,height:864},"9:16":{width:864,height:1536},"1:1":{width:1024,height:1024},"4:3":{width:1280,height:960},"21:9":{width:1792,height:768}}[ratio]||{width:1024,height:1024}}
-
-async function remoteImageAsDataUrl(value:string){
-  let current=value;let response:Response|null=null;
-  for(let redirects=0;redirects<=3;redirects+=1){
-    if(!isSafePublicHttps(current))throw new Error("IMAGE_URL_UNSAFE");
-    response=await fetch(current,{redirect:"manual",signal:AbortSignal.timeout(30000)});
-    if(response.status<300||response.status>=400)break;
-    const location=response.headers.get("location");if(!location)throw new Error("IMAGE_REDIRECT_INVALID");
-    current=new URL(location,current).toString();
-  }
-  if(!response||response.status>=300&&response.status<400)throw new Error("IMAGE_REDIRECT_LIMIT");
-  if(!response.ok)throw new Error("IMAGE_DOWNLOAD_FAILED");
-  const mediaType=(response.headers.get("content-type")||"image/png").split(";")[0];
-  if(!["image/jpeg","image/png","image/webp"].includes(mediaType))throw new Error("IMAGE_FORMAT_INVALID");
-  const declared=Number(response.headers.get("content-length")||0);if(Number.isFinite(declared)&&declared>20*1024*1024)throw new Error("IMAGE_TOO_LARGE");
-  const buffer=await response.arrayBuffer();
-  if(buffer.byteLength>20*1024*1024)throw new Error("IMAGE_TOO_LARGE");
-  return`data:${mediaType};base64,${bytesToBase64(buffer)}`;
-}
 
 function providerMessage(payload:any,fallback:string){const value=payload?.error?.message||payload?.error||payload?.message;return typeof value==="string"?value:fallback}
 
@@ -127,8 +108,8 @@ export async function GET(request:Request){
       return reply({status:"succeeded",imageUrl:await remoteImageAsDataUrl(output),model:config.model,provider:provider.name});
     }
     if(provider.protocol==="bfl"){
-      const pollingUrl=readTaskToken(url.searchParams.get("pollToken")||"");
-      if(!isSafePublicHttps(pollingUrl)||!new URL(pollingUrl).hostname.toLowerCase().endsWith(".bfl.ai"))return reply({error:"FLUX 任务查询地址无效。"},400);
+      const pollingUrl=safeBflPollingUrl(readTaskToken(url.searchParams.get("pollToken")||""));
+      if(!pollingUrl)return reply({error:"FLUX 任务查询地址无效。"},400);
       const response=await fetch(pollingUrl,{headers:{"x-key":config.apiKey,accept:"application/json"},signal:AbortSignal.timeout(30000)});
       const payload=await response.json().catch(()=>({}));if(!response.ok)return reply({error:providerMessage(payload,"无法读取 FLUX 图片任务。")},502);
       if(payload?.status==="Error"||payload?.status==="Failed"||payload?.status==="Request Moderated")return reply({status:"failed",error:providerMessage(payload,"FLUX 图片生成失败。")});

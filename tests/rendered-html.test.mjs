@@ -378,11 +378,12 @@ test("enforces request boundaries on every mutating account and generation API",
 });
 
 test("hardens provider URLs, API keys, remote downloads, and global responses", async () => {
-  const [security, models, generate, generateImage, generateVideo, worker, schema, migration, comfyMigration, videoMigration] = await Promise.all([
+  const [security, models, generate, generateImage, remoteImage, generateVideo, worker, schema, migration, comfyMigration, videoMigration] = await Promise.all([
     source("../app/api-security.ts"),
     source("../app/api/models/route.ts"),
     source("../app/api/generate/route.ts"),
     source("../app/api/generate-image/route.ts"),
+    source("../app/remote-image.ts"),
     source("../app/api/generate-video/route.ts"),
     source("../worker/index.ts"),
     source("../db/schema.ts"),
@@ -399,8 +400,10 @@ test("hardens provider URLs, API keys, remote downloads, and global responses", 
   assert.match(models, /"x-goog-api-key"/);
   assert.match(generate, /"x-goog-api-key"/);
   assert.doesNotMatch(`${models}\n${generate}`, /\?key=\$\{/);
-  assert.match(generateImage, /redirect:"manual"/);
-  assert.match(generateImage, /redirects<=3/);
+  // The download hardening lives in app/remote-image.ts; its behaviour is exercised in api-security.test.mjs.
+  assert.match(generateImage, /remoteImageAsDataUrl\(/);
+  assert.match(remoteImage, /redirect:"manual"/);
+  assert.match(remoteImage, /redirects<=3/);
   assert.match(generateVideo, /isSafePublicHttps/);
   for (const header of ["Content-Security-Policy", "Strict-Transport-Security", "X-Frame-Options", "Permissions-Policy", "X-Content-Type-Options"]) {
     assert.match(worker, new RegExp(header));

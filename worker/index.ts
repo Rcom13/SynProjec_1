@@ -2,6 +2,7 @@
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { getStoredComfyConfig, type ComfyAuthMode } from "../db/comfy-config";
+import { isSameOriginComfyRequest } from "./comfy-origin";
 
 interface Env {
   ASSETS: Fetcher;
@@ -59,6 +60,7 @@ const COMFY_CONTENT_SECURITY_POLICY = [
 const ENABLED_VALUES = new Set(["1", "true", "on", "enabled"]);
 const COMFY_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "DELETE"]);
 const COMFY_REQUEST_LIMIT = 64 * 1024 * 1024;
+const RATE_LIMIT_SWEEP_CHANCE = 1 / 64;
 
 function edgeMaintenanceResponse(request: Request, env: Env) {
   if (!ENABLED_VALUES.has((env.SITE_MAINTENANCE_MODE || "").trim().toLowerCase())) return null;
@@ -78,6 +80,8 @@ async function enforceComfyProxyLimit(db: D1Database, userId: string) {
   const identity = Array.from(digest.slice(0, 12)).map(value => value.toString(16).padStart(2, "0")).join("");
   const bucket = `comfy-proxy:${identity}:${windowStart}`;
   const row = await db.prepare("INSERT INTO api_rate_limits (bucket, count, expires_at) VALUES (?, 1, ?) ON CONFLICT(bucket) DO UPDATE SET count = count + 1 RETURNING count").bind(bucket, windowStart + 120).first<{ count: number }>();
+  // Same sampled sweep as app/api-security.ts, so users who only use ComfyUI still prune the table.
+  if (Math.random() < RATE_LIMIT_SWEEP_CHANCE) await db.prepare("DELETE FROM api_rate_limits WHERE expires_at < ?").bind(now - 3600).run().catch(() => undefined);
   return Number(row?.count || 1) <= 180;
 }
 
@@ -215,6 +219,7 @@ const worker = {
     if (isComfyBackendRequest) {
       const userId = request.headers.get("oai-authenticated-user-id");
       if (!userId) return Response.json({ error: "Sign in to connect ComfyUI" }, { status: 401 });
+      if (!isSameOriginComfyRequest(request)) return Response.json({ error: "Cross-site ComfyUI request blocked", code: "COMFY_CROSS_SITE_BLOCKED" }, { status: 403 });
       if (!await enforceComfyProxyLimit(env.DB, userId)) return Response.json({ error: "ComfyUI requests are temporarily limited", code: "COMFY_RATE_LIMIT" }, { status: 429, headers: { "Retry-After": "60" } });
       try {
         return await proxyComfyRequest(request, userId, url);
