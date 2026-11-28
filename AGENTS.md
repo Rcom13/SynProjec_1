@@ -12,6 +12,14 @@ A constructive milestone is a completed, independently useful feature or fix tha
 
 Do not push broken, secret-bearing, or partially implemented states. Never commit API keys or `.env` files.
 
+## Responsibilities
+
+- Codex owns website frontend development on `codex-code`: pages, UI components, styling, responsive layouts, accessibility, frontend interactions, and client-side API integration.
+- Claude Code owns backend development and tests on `claude-code`: API routes, server logic, database schemas and migrations, Worker behavior, and test implementation and maintenance.
+- Frontend ownership primarily covers UI files in `app/` and assets in `public/`. Backend ownership covers `app/api/`, server and security helpers, `db/`, `drizzle/`, and `worker/`; test ownership covers `tests/`. Directory overlap does not change these responsibilities.
+- Codex preserves backend contracts and existing tests. Record proposed API or shared configuration changes for coordination before changing backend-owned files.
+- Both contributors still run the existing checks relevant to their changes and follow the protected-main merge policy. Claude owning tests does not exempt frontend changes from validation.
+
 ## Branch and merge policy
 
 - Codex develops and pushes on `codex-code`; Claude develops and pushes on `claude-code`.

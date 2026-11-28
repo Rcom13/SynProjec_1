@@ -28,39 +28,21 @@ export const MODEL_PROVIDERS: ModelProvider[] = [
 
 export const providerById = (id?: string) => MODEL_PROVIDERS.find(x=>x.id===id) || MODEL_PROVIDERS[0];
 
-export function detectProvider(baseUrl = "", modelId = "", apiKey = ""): ModelProvider {
-  const haystack = `${baseUrl} ${modelId}`.toLowerCase();
-  const matched = MODEL_PROVIDERS.find(provider => {
-    if(provider.id === "custom") return false;
-    try {
-      const host = new URL(provider.baseUrl).hostname.replace(/^www\./, "");
-      if(host && haystack.includes(host)) return true;
-    } catch {}
-    const signatures:Record<string,string[]> = {
-      openrouter:["openrouter"],
-      openai:["openai/", "gpt-", "o1-", "o3-", "o4-"],
-      anthropic:["anthropic/", "claude-", "anthropic"],
-      gemini:["google/", "gemini-", "generativelanguage.googleapis"],
-      deepseek:["deepseek"], xai:["grok-", "api.x.ai"],
-      moonshot:["moonshot-", "kimi-", "moonshot.cn"],
-      qwen:["qwen", "dashscope"], zhipu:["glm-", "bigmodel.cn"],
-      doubao:["doubao-", "ark.cn-", "volces.com"], mistral:["mistral", "pixtral"],
-    };
-    return (signatures[provider.id]||[]).some(token=>haystack.includes(token));
-  });
-  if(matched) return matched;
-  if(apiKey.startsWith("sk-ant-")) return providerById("anthropic");
-  if(apiKey.startsWith("sk-or-")) return providerById("openrouter");
-  if(apiKey.startsWith("AIza")) return providerById("gemini");
-  if(apiKey.startsWith("xai-")) return providerById("xai");
-  return providerById("custom");
+// Decides which wire protocol to speak. The provider the user selected is authoritative: an
+// official provider is pinned to its own host, so its protocol is known. Only the "custom"
+// entry needs a look at the address, and only the host counts — a model named "gpt-…" or
+// "claude-…" behind an OpenAI-compatible gateway must still be called as OpenAI-compatible.
+export function resolveProvider(providerId: string, baseUrl = ""): ModelProvider {
+  const selected = providerById(providerId);
+  if (selected.id !== "custom") return selected;
+  let host = "";
+  try { host = new URL(baseUrl).hostname.toLowerCase(); } catch { return selected; }
+  return MODEL_PROVIDERS.find(provider => {
+    if (provider.id === "custom") return false;
+    try { return new URL(provider.baseUrl).hostname.toLowerCase() === host; } catch { return false; }
+  }) || selected;
 }
 
 export function normalizeBaseUrl(value: string) {
   return value.trim().replace(/\/+$/, "");
-}
-
-export function detectModelBrand(modelId:string, fallbackProviderId:string){
-  const detected=detectProvider("",modelId,"");
-  return detected.id==="custom"?providerById(fallbackProviderId):detected;
 }
