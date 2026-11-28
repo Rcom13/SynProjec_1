@@ -399,6 +399,71 @@ test("up to six reference images are sent to the model with their roles", async 
   assert.equal(calls.length, 2);
 });
 
+test("scoped images are read independently per shot before directing the text-only storyboard", async t => {
+  await saveConfig();
+  const referenceImages = [2, 4, 8, 9].map(number => ({ number, data: `data:image/png;base64,${Buffer.from(`fixture-${number}`).toString("base64")}` }));
+  const image = (number) => referenceImages.find(item => item.number === number).data;
+  const vision = [];
+  let final;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const [text, ...attachments] = messages[1].content;
+    const send = (value) => Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+    if (attachments.length) {
+      vision.push({ brief: text.text, images: attachments.map(item => item.image_url.url) });
+      return send({ visualDetails: text.text.includes("唱片店") ? "女孩穿深红双排扣外套，唱片店门口有木框玻璃窗。" : "透明雨伞有细黑色伞骨。" });
+    }
+    final = { system: messages[0].content, brief: text.text, attachments };
+    return send({ ...storyPackage, shots: [
+      { id: 1, time: "0–3s", shot: "店门", camera: "固定中景", audio: "门铃响。", visual: "穿深红外套的女孩进门。", prompt: "穿深红双排扣外套的女孩推开唱片店木框玻璃门，门铃轻响。" },
+      { id: 2, time: "3–6s", shot: "伞骨", camera: "沿伞沿横移", audio: "水滴落下。", visual: "细黑色伞骨清晰可见。", prompt: "镜头沿透明伞面横移，细黑色伞骨露出，水珠落下。" },
+      { id: 3, time: "6–10s", shot: "水面", camera: "固定近景", audio: "雨声减弱。", visual: "水洼里的涟漪散开。", prompt: "水洼里的涟漪慢慢散开，路面恢复平静。" },
+    ] });
+  });
+  const result = await runGenerate({ duration: 10, cameraStyle: "still", referenceScope: "scenes", referenceImages, idea: "@图片2 的女孩走进 @图片4 的唱片店。\n特写 @图片8 的雨伞，镜头沿伞沿缓慢横移。\n水洼里的涟漪慢慢散开。" });
+  assert.equal(result.status, 200);
+  assert.equal(vision.length, 2);
+  assert.deepEqual(vision.find(item => item.brief.includes("唱片店")).images, [image(2), image(4)]);
+  assert.deepEqual(vision.find(item => item.brief.includes("雨伞")).images, [image(8)]);
+  assert.ok(!vision.some(item => item.images.includes(image(9))));
+  assert.deepEqual(final.attachments, []);
+  assert.doesNotMatch(final.brief, /@图片|多图必须逐张分析/);
+  assert.match(final.brief, /第 1 镜｜女孩走进 唱片店。\n仅此镜使用的可见特征：女孩穿深红/);
+  assert.match(final.brief, /第 2 镜｜特写 雨伞，镜头沿伞沿缓慢横移。\n仅此镜使用的可见特征：透明雨伞/);
+  assert.match(final.brief, /第 3 镜｜水洼里的涟漪慢慢散开。\n本镜按文字生成/);
+  assert.match(final.system, /启用 FRAME 镜头语言规则/);
+  assert.match(final.brief, /全片使用三脚架固定机位/);
+  const output = await result.json();
+  assert.match(output.shots[1].prompt, /透明伞面.*细黑色伞骨/);
+  assert.doesNotMatch(JSON.stringify(output), /@图片/);
+});
+
+test("scoped input rejects stale references and sends no images for plain text", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  const scoped = { referenceScope: "scenes", referenceImages: [{ number: 2, data: PNG }] };
+  assert.equal((await runGenerate({ ...scoped, idea: "特写 @图片1 的杯子。" })).status, 400);
+  assert.equal((await runGenerate({ ...scoped, idea: "特写 @图2 的杯子。" })).status, 400);
+  assert.equal((await runGenerate({ ...scoped, idea: "特写 @图片2 的杯子。\n镜头回到人物。", duration: 4 })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await runGenerate({ ...scoped, idea: "镜头固定，水面恢复平静。" })).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.messages[1].content.length, 1);
+});
+
+test("a scoped model reply containing an unresolved image marker is rejected", async t => {
+  await saveConfig();
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const value = messages[1].content.length > 1 ? { visualDetails: "透明雨伞有细黑伞骨。" }
+      : { ...storyPackage, shots: [{ ...storyPackage.shots[0], prompt: "特写 @图片2 里的雨伞。" }] };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+  });
+  const response = await runGenerate({ referenceScope: "scenes", referenceImages: [{ number: 2, data: PNG }], idea: "特写 @图片2 的雨伞。" });
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /写成画面描述/);
+});
+
 test("malformed requests are refused with a 4xx, never a server error", async t => {
   const calls = mockProvider(t);
   await saveConfig();
