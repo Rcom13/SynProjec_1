@@ -22,6 +22,7 @@ import {
   safeModelId,
 } from "../../api-security";
 import { discoverModels } from "./discovery";
+import { isImageConnection } from "../../image-models";
 
 export const dynamic = "force-dynamic";
 
@@ -77,12 +78,12 @@ export async function POST(request: Request) {
   )
     return reply({ error: "配置内容格式不正确。" }, 400);
   const action = body.action;
-  const [scope, requests] =
-    action === "discover"
-      ? (["model-config-discover", 60] as const)
-      : action === "activate"
-        ? (["model-config-activate", 120] as const)
-        : (["model-config-write", 20] as const);
+  const discovery = action === "discover" || action === "discover-image";
+  const [scope, requests] = discovery
+    ? (["model-config-discover", 60] as const)
+    : action === "activate"
+      ? (["model-config-activate", 120] as const)
+      : (["model-config-write", 20] as const);
   const limited = await enforceRateLimit(user.userId, scope, requests, 3600);
   if (limited) return limited;
   const providerId = body.providerId?.trim() || "";
@@ -119,7 +120,9 @@ export async function POST(request: Request) {
   }
   if (apiKey && apiKey.length < 12)
     return reply({ error: "API Key 不完整。" }, 400);
-  if (action === "discover") {
+  if (discovery) {
+    if (action === "discover-image" && !isImageConnection(connection))
+      return reply({ error: "文生图目前需要 OpenAI 官方连接。" }, 400);
     try {
       const key =
         apiKey ?? (await getSavedConnectionKey(user.userId, connection));
@@ -129,7 +132,13 @@ export async function POST(request: Request) {
           { error: "API Key 含有无效字符，请检查后重新填写。" },
           400,
         );
-      return discoverModels(providerId, apiBaseUrl, key, request.signal);
+      return discoverModels(
+        providerId,
+        apiBaseUrl,
+        key,
+        request.signal,
+        action === "discover-image" ? "image" : "text",
+      );
     } catch {
       return reply({ error: "已保存的 API Key 无法读取，请重新填写。" }, 500);
     }

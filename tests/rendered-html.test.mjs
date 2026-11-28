@@ -20,15 +20,14 @@ test("a signed-out visitor gets the whole prompt workbench and a way to sign in"
   const html = await renderHome();
   const text = textOf(html);
 
-  for (const label of ["提示词工作台", "文生文", "单图生文", "多图生文", "视频时长", "画幅比例", "视觉风格", "提示词语言", "目标模型", "生成视频提示词", "提示词输出"]) {
+  for (const label of ["提示词工作台", "文生文", "单图生文", "多图生文", "视频时长", "画幅比例", "视觉风格", "提示词语言", "目标模型", "生成视频提示词", "提示词输出", "文生图", "图片预览"]) {
     assert.ok(text.includes(label), `page shows “${label}”`);
   }
   assert.equal(attributesOf(html, "a", 'class="sign-in"').href, "/signin-with-chatgpt?return_to=%2F");
   assert.ok(!text.includes("退出"), "no sign-out link without an account");
   assert.ok(text.includes("登录后可保存并使用模型连接"), "the model dialog explains that sign-in comes first");
 
-  // The page makes no claim to render media itself; removed workspaces are gone.
-  for (const removed of ["ComfyUI 工作流", "图片生成", "姿势", "Pose", "/comfy/", "<iframe"]) {
+  for (const removed of ["ComfyUI 工作流", "月球温室示例分镜", "姿势", "Pose", "/comfy/", "<iframe"]) {
     assert.ok(!html.includes(removed), `no trace of “${removed}”`);
   }
 });
@@ -97,7 +96,7 @@ test("the frontend calls every API route that exists, and only those", () => {
   for (const [, source] of frontendSources()) for (const [, name] of source.matchAll(/["'`]\/api\/([a-z-]+)/g)) called.add(name);
   const routes = readdirSync(new URL("api/", APP)).filter(name => existsSync(new URL(`api/${name}/route.ts`, APP)));
 
-  assert.deepEqual([...called].sort(), ["generate", "model-config"]);
+  assert.deepEqual([...called].sort(), ["generate", "generate-image", "model-config"]);
   assert.deepEqual(routes.sort(), [...called].sort(), "no API route is left without a caller, and no call is left without a route");
 });
 

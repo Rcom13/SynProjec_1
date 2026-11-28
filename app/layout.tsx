@@ -19,9 +19,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "FRAME｜视频提示词工作台",
+  title: "FRAME｜视频提示词与文生图",
   description:
-    "从文字、单张或多张参考图出发，规划 1–30 秒视频，生成可编辑、可复制的视频提示词。",
+    "从文字或参考图生成视频提示词，也可以通过文生图工作台生成并下载图片。",
 };
 
 export default function RootLayout({

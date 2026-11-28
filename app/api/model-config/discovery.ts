@@ -1,4 +1,5 @@
-import { apiReply, safeModelId } from "../../api-security";
+import { apiReply, readProviderJson, safeModelId } from "../../api-security";
+import { isImageModel } from "../../image-models";
 import { resolveProvider } from "../../model-providers";
 
 type ModelOption = { id: string; label: string };
@@ -12,25 +13,6 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-}
-
-async function readCatalog(response: Response) {
-  if (!response.body) throw new Error("Empty model catalog");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let json = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_CATALOG_BYTES) {
-      void reader.cancel().catch(() => undefined);
-      throw new Error("Oversized model catalog");
-    }
-    json += decoder.decode(value, { stream: true });
-  }
-  return record(JSON.parse(json + decoder.decode()));
 }
 
 function catalogError(status: number) {
@@ -71,6 +53,7 @@ export async function discoverModels(
   baseUrl: string,
   apiKey: string,
   clientSignal: AbortSignal,
+  purpose: "text" | "image" = "text",
 ) {
   const provider = resolveProvider(providerId, baseUrl);
   const isGemini = provider.protocol === "gemini";
@@ -100,7 +83,9 @@ export async function discoverModels(
         void response.body?.cancel().catch(() => undefined);
         return catalogError(response.status);
       }
-      const catalog = await readCatalog(response);
+      const catalog = record(
+        await readProviderJson(response, MAX_CATALOG_BYTES),
+      );
       const entries = isGemini ? catalog.models : catalog.data;
       if (!Array.isArray(entries)) {
         return apiReply(
@@ -121,12 +106,13 @@ export async function discoverModels(
         )
           continue;
         const output = record(entry.architecture).output_modalities;
-        if (
-          Array.isArray(output)
-            ? !output.includes("text")
-            : nonTextModel.test(id)
-        )
-          continue;
+        const supported =
+          purpose === "image"
+            ? isImageModel(id)
+            : Array.isArray(output)
+              ? output.includes("text")
+              : !nonTextModel.test(id);
+        if (!supported) continue;
         const displayName = isGemini
           ? entry.displayName
           : (entry.display_name ?? entry.name);

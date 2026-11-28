@@ -34,6 +34,25 @@ export async function readJsonBody<T>(request:Request,maxBytes:number):Promise<T
   try{return JSON.parse(text) as T}catch{throw new RequestValidationError("请求内容格式不正确。",400)}
 }
 
+export async function readProviderJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (!response.body) throw new Error("Empty provider response");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let json = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      void reader.cancel().catch(() => undefined);
+      throw new Error("Oversized provider response");
+    }
+    json += decoder.decode(value, { stream: true });
+  }
+  return JSON.parse(json + decoder.decode());
+}
+
 function base64Url(bytes:Uint8Array){let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte);return btoa(binary).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"")}
 
 // Expired buckets are swept on a random sample of requests. Sampling by request (not by a hash of
