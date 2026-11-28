@@ -49,3 +49,9 @@ The shared `skills/frame-narrative-first` contract requires every result to iden
 - 两位协作者开始修改前先阅读 `AGENTS.md`，并检查已有改动。
 
 源码来源及迁移范围见 [仓库迁移记录](docs/repository-migration.md)。
+
+## 分支与合并规则
+
+- Codex：`codex-code`；Claude：`claude-code`。分别在各自的分支与工作目录开发。
+- `main` 保留完整、经过测试的版本，禁止直接推送。
+- 完成全部任务后提交面向 `main` 的 Pull Request；通过 `FRAME validation`（`npm ci` + `npm test`）且与最新 `main` 同步后，才能合并。
