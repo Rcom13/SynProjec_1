@@ -7,14 +7,22 @@ A constructive milestone is a completed, independently useful feature or fix tha
 1. Keep generated deployment archives and staging folders out of source control.
 2. Run the relevant validation, normally `npm run build`.
 3. Create one intentional commit describing the milestone.
-4. Push the reviewed commit to the shared GitHub repository at `Rcom13/SynProjec_1`.
+4. Push the reviewed commit to your dedicated branch in `Rcom13/SynProjec_1`, never directly to `main`.
 5. When the milestone changes the deployed product, synchronize the reviewed files into a checkout of the existing Sites source repository, then validate, package, and publish with the Sites workflow.
 
 Do not push broken, secret-bearing, or partially implemented states. Never commit API keys or `.env` files.
 
+## Branch and merge policy
+
+- Codex develops and pushes on `codex-code`; Claude develops and pushes on `claude-code`.
+- `main` is reserved for complete, tested versions. Never push directly to `main`, force-push it, or delete it.
+- Merge into `main` only through a pull request after the full task is complete, all required build and test checks pass, and the PR is up to date with `main`.
+- Run `npm test` (production build plus all existing tests) before proposing a merge. A green check is required but does not replace checking that the requested work is complete.
+- Do not merge partial implementations or skip failing checks. A change after validation requires fresh checks for the new commit.
+
 ## Shared checkout
 
-- Codex and Claude share this checkout. Read `git status` and inspect existing diffs before editing.
+- Codex uses `C:\Users\WK\Desktop\Project` on `codex-code`; Claude has a separate worktree at `C:\Users\WK\Desktop\Project-claude` on `claude-code`. Read `git status` and inspect existing diffs before editing.
 - Preserve other contributors' uncommitted work. Do not reset, clean, stash, or switch branches over their changes.
 - Stage only the files belonging to the current task, and verify the remote branch before pushing.
 - GitHub collaboration now uses `https://github.com/Rcom13/SynProjec_1.git`; the former `FRAME_AIPROMPT` mirror is historical.
