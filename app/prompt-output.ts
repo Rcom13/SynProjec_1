@@ -60,7 +60,9 @@ function comparable(text: string): string {
   return text
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/[\s。.!！?？,，]+/g, "");
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[。.!！?？,，]+$/, "");
 }
 
 export function shotDetails(shot: PromptShot, locale: Locale) {

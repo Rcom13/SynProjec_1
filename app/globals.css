@@ -685,7 +685,6 @@ input[type="range"]::-moz-range-thumb {
 .empty-art {
   padding: 15px 0 30px;
 }
-.art-frame:before,
 .empty-output h3 {
   font-size: 25px;
   line-height: 1.6;
