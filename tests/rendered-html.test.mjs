@@ -20,7 +20,7 @@ test("a signed-out visitor gets the whole prompt workbench and a way to sign in"
   const html = await renderHome();
   const text = textOf(html);
 
-  for (const label of ["提示词工作台", "文生文", "单图生文", "多图生文", "视频时长", "画幅比例", "视觉风格", "提示词语言", "目标模型", "生成视频提示词", "提示词输出", "文生图", "图片预览"]) {
+  for (const label of ["提示词工作台", "文生文", "单图生文", "多图生文", "视频时长", "画幅比例", "视觉风格", "镜头风格", "提示词语言", "目标模型", "生成视频提示词", "提示词输出", "文生图", "图片预览"]) {
     assert.ok(text.includes(label), `page shows “${label}”`);
   }
   assert.equal(attributesOf(html, "a", 'class="sign-in"').href, "/signin-with-chatgpt?return_to=%2F");
@@ -47,7 +47,15 @@ test("form limits in the page match what the generation API accepts", async () =
   assert.equal(attributesOf(html, "input", 'id="target-model"').maxLength, "80");
 
   // Every control is reachable by name for assistive technology.
-  for (const name of ["画幅比例", "视觉风格", "提示词语言"]) assert.ok(attributesOf(html, "select", `aria-label="${name}"`), name);
+  for (const name of ["画幅比例", "视觉风格", "镜头风格", "提示词语言"]) assert.ok(attributesOf(html, "select", `aria-label="${name}"`), name);
+
+  // The camera styles offered are exactly the ones the API accepts, and the default is the first.
+  const { CAMERA_STYLES } = await import("../app/camera-language.ts");
+  const cameraSelect = html.slice(html.indexOf('aria-label="镜头风格"'));
+  const offered = [...cameraSelect.slice(0, cameraSelect.indexOf("</select>")).matchAll(/<option value="([^"]+)"( selected="")?>([^<]+)</g)];
+  assert.deepEqual(offered.map(([, id, , name]) => [id, name]), CAMERA_STYLES.map(({ id, name }) => [id, name]));
+  assert.deepEqual(offered.filter(([, , selected]) => selected).map(([, id]) => id), ["auto"]);
+  assert.ok(textOf(html).includes(`镜头风格 · ${CAMERA_STYLES[0].detail}`), "the chosen style is explained");
   for (const id of ["idea", "duration", "target-model"]) assert.ok(html.includes(`<label for="${id}">`), `label for ${id}`);
   assert.equal(attributesOf(html, "button", 'type="submit"').class, "generate-button");
 });
@@ -104,13 +112,15 @@ test("the browser keeps only the text draft; keys and images go to the server", 
   const studio = Object.fromEntries(frontendSources())["Studio.tsx"];
 
   const stored = [...studio.matchAll(/(?:localStorage|sessionStorage)\.setItem\(\s*"([^"]+)",\s*JSON\.stringify\(([^)]*)\)/g)].map(([, key, value]) => [key, value.replace(/\s+/g, " ").trim()]);
-  assert.deepEqual(stored, [["frame-prompt-draft-v1", "{ idea, duration, aspect }"]]);
+  assert.deepEqual(stored, [["frame-prompt-draft-v1", "{ idea, duration, aspect, cameraStyle }"]]);
   assert.equal((studio.match(/(?:localStorage|sessionStorage)\.setItem\(/g) || []).length, 1);
   assert.doesNotMatch(studio, /document\.cookie/);
 
   // The request the page sends is the one api-routes.test.mjs exercises.
   assert.match(studio, /fetch\("\/api\/generate",/);
   assert.match(studio, /mode: "story",/);
+  assert.match(studio, /\n\s+cameraStyle,\n\s+duration,/);
+  assert.doesNotMatch(studio, /referenceNotes/, "directing rules are no longer sent from the browser");
   assert.match(studio, /referenceImages: references\.map\(\(\{ data, name, role, note \}\) => \(\{/);
 });
 

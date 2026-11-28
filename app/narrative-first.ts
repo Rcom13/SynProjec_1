@@ -5,11 +5,11 @@ export const NARRATIVE_FIRST_SYSTEM = `启用 FRAME 叙事对齐规则：
 2. 人物、动作、对象、因果与可见结果是内容主体。题材改变冲突的运行方式，风格只改变必要的呈现方式，不能替代事件。
 3. 每个镜头只推进一个事件节拍，并按“人物或主体 → 可执行动作 → 对象或阻碍 → 可见结果”组织。相邻镜头必须由前一镜的结果触发。
 4. prompt 必须以人物、主体或正在发生的事件开头。不能以光线、氛围、镜头术语、画质词或风格形容词开头。
-5. 不得默认添加电影感、体积光、超高细节、复杂材质、梦幻氛围、精致光影等装饰。只有用户明确要求、参考图需要锁定，或该信息会改变人物行动和事件理解时才能保留。
-6. visual 只写谁做了什么以及发生了什么变化；camera 只写一个能帮助看清动作的可执行镜头；audio 只保留会改变叙事意义的声音、台词或沉默。
-7. 每条 prompt 通常为两到三句。中文、繁体中文或日文控制在 80—160 字符；英文控制在 40—80 词。不同镜头不得复用相同的装饰性尾句。
+5. 不得添加电影感、体积光、超高细节、梦幻氛围、精致光影这类没有具体内容的画质词和氛围词，除非用户明确要求。有明确来源的光（来自哪扇窗或哪盏灯、从哪一侧、是硬是软）、可见的材质反应和空间关系不属于装饰，应当保留。
+6. visual 只写谁做了什么以及发生了什么变化；camera 按镜头语言规则写清这一镜的拍法；audio 只保留会改变叙事意义的声音、台词或沉默。
+7. 每条 prompt 通常为三到五句。中文、繁体中文或日文控制在 120—260 字符；英文控制在 70—150 词。不同镜头不得复用相同的装饰性尾句。
 8. visualAnalysis 只列出本次剧情真正使用的参考图锚点。没有参考图时必须返回空字符串，不能编造视觉分析。
-9. 返回前执行“删除测试”：删掉一句后，如果人物、动作、因果、连续性和用户硬性要求都没有损失，就删除这句。模型适配只能调整结构和术语，不能增加无关内容。`;
+9. 返回前执行“删除测试”：删掉一句后，如果人物、动作、因果、连续性、镜头设计和用户硬性要求都没有损失，就删除这句。模型适配只能调整结构和术语，不能增加无关内容。`;
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -134,9 +134,10 @@ export function compactStoryPackage(parsed: unknown, locale: Locale, options: Na
     time: compact(shot.time, 32),
     shot: compact(shot.shot, latin ? 80 : 28),
     visual: clean(shot.visual, latin ? 300 : 120),
-    camera: clean(shot.camera, latin ? 130 : 54),
+    // Room for shot size, angle, lens, support and one motivated move with its end frame.
+    camera: clean(shot.camera, latin ? 420 : 170),
     audio: clean(shot.audio, latin ? 130 : 54),
-    prompt: clean(shot.prompt, latin ? 560 : 180),
+    prompt: clean(shot.prompt, latin ? 900 : 340),
   }));
   const visualAnalysis = options.hasReferenceImage ? clean(root.visualAnalysis, latin ? 300 : 140) : "";
   const normalizedStory = {
@@ -144,7 +145,7 @@ export function compactStoryPackage(parsed: unknown, locale: Locale, options: Na
     title: compact(story.title, latin ? 72 : 28),
     logline: clean(story.logline, latin ? 260 : 110),
     hook: clean(story.hook, latin ? 180 : 72),
-    direction: clean(story.direction, latin ? 360 : 150),
+    direction: clean(story.direction, latin ? 620 : 260),
     intent,
     structure: structure.map(item => ({
       ...item,

@@ -294,7 +294,7 @@ test("generation returns compacted shots and sends the brief to the configured m
   assert.deepEqual(data.quality, { score: 91, warnings: ["已删除 1 处无关修饰"], removedClauses: 1 });
   assert.match(brief, /核心创意：一位宇航员在废弃的月球温室里/);
   assert.match(brief, /成片时长：4 秒/);
-  assert.match(brief, /目标镜头数量：1\n/);
+  assert.match(brief, /镜头数量：最多 1 个/);
   assert.match(brief, /参考图片：未提供/);
 });
 
@@ -305,7 +305,7 @@ test("duration must be a whole number of seconds from 1 to 30", async t => {
   for (const [duration, shots] of [[1, 1], [4, 1], [5, 2], [8, 2], [15, 3], [22, 4], [30, 5]]) {
     assert.equal((await runGenerate({ duration })).status, 200, `duration ${duration}`);
     const brief = calls.at(-1).body.messages[1].content[0].text;
-    assert.ok(brief.includes(`成片时长：${duration} 秒`) && brief.includes(`目标镜头数量：${shots}\n`), `duration ${duration} asks for ${shots} shot(s)`);
+    assert.ok(brief.includes(`成片时长：${duration} 秒`) && brief.includes(`镜头数量：最多 ${shots} 个，由内容决定，可以更少\n`), `duration ${duration} allows up to ${shots} shot(s)`);
   }
 
   const accepted = calls.length;
@@ -313,6 +313,56 @@ test("duration must be a whole number of seconds from 1 to 30", async t => {
     assert.equal((await runGenerate({ duration })).status, 400, `duration ${String(duration)}`);
   }
   assert.equal(calls.length, accepted, "rejected requests never reach the model");
+});
+
+test("the model is told to keep the camera still unless a move has a reason", async t => {
+  const calls = mockProvider(t);
+  await saveConfig();
+  const sentTo = () => ({ system: calls.at(-1).body.messages[0].content, brief: calls.at(-1).body.messages[1].content[0].text });
+
+  // No camera style from an older client: the default applies.
+  assert.equal((await runGenerate({ duration: 10 })).status, 200);
+  const { system, brief } = sentTo();
+  assert.match(system, /启用 FRAME 镜头语言规则/);
+  assert.match(system, /固定机位是默认/);
+  assert.match(system, /光必须有来源/);
+  assert.match(system, /先在 direction 中定下全片影像方案/);
+  assert.match(brief, /镜头风格：跟随创意。/);
+  assert.match(brief, /direction：用两到三句写全片影像方案/);
+  for (const stale of ["一次必要镜头", "只在确有必要时用一个短分句体现", "只写一个能帮助看清动作的可执行镜头"]) {
+    assert.ok(!system.includes(stale) && !brief.includes(stale), `the old rule “${stale}” is gone`);
+  }
+  // The directing rules live on the server; nothing is smuggled in as a note about reference images.
+  assert.match(brief, /用户对参考图的补充：输出可直接用于视频模型的动态提示词。\n/);
+
+  for (const [cameraStyle, rule] of [["still", "全片使用三脚架固定机位"], ["handheld", "全片手持或肩扛"], ["tracking", "使用稳定器或轨道"], ["auto", "由内容决定拍法"]]) {
+    assert.equal((await runGenerate({ cameraStyle })).status, 200, cameraStyle);
+    assert.ok(sentTo().brief.includes(rule), `${cameraStyle} sends its own camera rule`);
+  }
+
+  // Model guides match on the family name the user typed, not on one exact spelling.
+  for (const [videoModel, guide] of [["Seedance", "人物身份锚点"], ["seedance 2.0 pro", "人物身份锚点"], ["Wan 2.2", "主体与外观、场景、动作过程"], ["可灵 3.0", "对象反应"], ["Veo 3.1", "subject + action"], ["某个新模型", "使用可迁移的结构"], ["Swan Lake", "使用可迁移的结构"]]) {
+    assert.equal((await runGenerate({ videoModel })).status, 200, videoModel);
+    const applied = sentTo().brief.split("\n").find(line => line.startsWith("目标模型表达规则："));
+    assert.ok(applied.includes(guide), `${videoModel} → ${applied}`);
+  }
+});
+
+test("a full camera description and the film-wide plan reach the user intact", async t => {
+  const camera = "中景 · 平视略低 · 50mm 标准镜头，浅景深 · 三脚架固定。镜头不动，只有他呼出的雾气和摘手套的动作在画面里变化；在他指尖停住的那一拍开始极慢推近约二十厘米，触到花瓣时停住，停在花瓣颤动的画面上。";
+  const direction = "全片以固定机位为主，只在他伸手的一刻让镜头动一次。50mm 平视，贴近人的观看距离。光只来自温室破损的顶窗，冷的硬侧光，阴影不补。";
+  const shotPrompt = "穿白色旧宇航服的宇航员停在一株花前，隔着起雾的面罩看了两秒，慢慢摘下右手手套。温室顶窗破口投下一道冷的硬侧光，只照亮他的手和花瓣边缘，其余沉在阴影里。固定机位，50mm 平视中景，人物在画面右侧，花在左前景虚焦。";
+  const rich = structuredClone(storyPackage);
+  rich.story.direction = direction;
+  rich.shots[0] = { ...rich.shots[0], camera, prompt: shotPrompt };
+  mockProvider(t, () => Response.json({ choices: [{ message: { content: JSON.stringify(rich) } }] }));
+  await saveConfig();
+
+  const data = await (await runGenerate({ duration: 10 })).json();
+  assert.ok(camera.length > 100 && shotPrompt.length > 100);
+  assert.equal(data.shots[0].camera, camera, "the move's trigger and end frame are not cut off");
+  assert.equal(data.shots[0].prompt, shotPrompt);
+  assert.equal(data.story.direction, direction);
 });
 
 test("up to six reference images are sent to the model with their roles", async t => {
@@ -361,6 +411,7 @@ test("malformed requests are refused with a 4xx, never a server error", async t 
     { idea: "" }, { idea: "   " }, { idea: 42 }, { idea: null }, { idea: ["a"] }, { idea: "字".repeat(801) },
     { genre: 7 }, { style: null }, { platform: "x".repeat(1001) }, { videoModel: {} },
     { referenceNotes: 5 }, { referenceNotes: "x".repeat(2001) },
+    { cameraStyle: "drone-orbit" }, { cameraStyle: 3 }, { cameraStyle: "" },
   ]) {
     assert.equal((await runGenerate(overrides)).status, 400, JSON.stringify(overrides).slice(0, 60));
   }
