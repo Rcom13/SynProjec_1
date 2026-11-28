@@ -5,6 +5,7 @@ import { getStoredModelConfig } from "../../../db/model-config";
 import { outputLanguage, type Locale } from "../../i18n";
 import { apiReply, enforceRateLimit, isSafePublicHttps, matchesTrustedProviderHost, readJsonBody, rejectCrossSiteMutation, RequestValidationError, safeModelId } from "../../api-security";
 import { compactStoryPackage, NARRATIVE_FIRST_SYSTEM } from "../../narrative-first";
+import { CAMERA_LANGUAGE_SYSTEM, cameraStyleById, maxShots, videoModelGuide } from "../../camera-language";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,7 @@ type StoryRequest = {
   idea: string;
   genre: string;
   style: string;
+  cameraStyle?: string;
   duration: number;
   platform: string;
   videoModel: string;
@@ -39,7 +41,7 @@ const storySchema = {
         title: { type: "string", maxLength: 100 },
         logline: { type: "string", maxLength: 400 },
         hook: { type: "string", maxLength: 280 },
-        direction: { type: "string", maxLength: 620 },
+        direction: { type: "string", maxLength: 800 },
         intent: {
           type: "object",
           additionalProperties: false,
@@ -82,31 +84,22 @@ const storySchema = {
           time: { type: "string", maxLength: 32 },
           shot: { type: "string", maxLength: 100 },
           visual: { type: "string", maxLength: 400 },
-          camera: { type: "string", maxLength: 200 },
+          camera: { type: "string", maxLength: 520 },
           audio: { type: "string", maxLength: 200 },
-          prompt: { type: "string", maxLength: 720 },
+          prompt: { type: "string", maxLength: 1200 },
         },
       },
     },
   },
 } as const;
 
-const modelFormatGuide: Record<string, string> = {
-  "Seedance 2.0": "使用自然、明确的中文连续描述：人物身份锚点、动作起点、动作变化、可见结果、必要运镜和声音。动作必须可执行，不堆砌关键词。",
-  "Veo 3.1": "按 subject + action + context + camera + native audio 组织。先写人物和事件，再写帮助看清事件的镜头与声音。",
-  "Kling 3.0": "写清时间段、主体动作、对象反应、场景连续性、一次运镜与必要声音。多镜头之间用结果触发下一动作。",
-  "Runway Gen-4.5": "使用简洁、正向的动态描述，聚焦主体动作、环境响应与一次镜头运动；不要写负面提示、命令句或画质词。",
-  "Sora 2": "使用连贯自然语言写清时间推进、人物选择、物理运动、空间关系、一次镜头变化与同步声音。",
-  "通用视频模型": "使用可迁移的事件结构：人物或主体、动作、对象或阻碍、可见结果、一次必要镜头、必要声音。",
-};
-
-const storySystem = `你是 FRAME 的叙事对齐引擎。你的任务不是扩写漂亮文字，而是把用户意图转译成短、准、可拍摄、可生成的事件方案。
+const storySystem = `你是 FRAME 的分镜导演。你的任务不是扩写漂亮文字，而是把用户意图转译成准确、可拍摄、可生成的镜头方案：事件要清楚，每个镜头的拍法要有理由，画面要像真实摄影机拍下来的。
 
 硬性要求：
 1. 首先在 intent 中写清主体、目标、阻碍、转折行动和结果。随后每个镜头必须能对应其中至少一项，不允许脱离故事骨架自由发挥。
 2. 核心创意决定人物、欲望、因果、冲突、转折和结局；不能只复述创意，也不能把用户句子机械地放进固定话术。
 3. 若提供参考图片，只提取会影响人物身份、动作、道具、空间关系或连续性的视觉锚点。不要进行完整美术鉴赏；没有参考图时 visualAnalysis 返回空字符串。
-4. 题材决定冲突如何发生，视觉风格只用一个必要分句体现；不得用光线、材质和氛围代替剧情差异。
+4. 题材决定冲突如何发生。写镜头之前，先在 direction 中定下全片影像方案并让每个镜头遵守：观看视角（旁观、贴近某个人物或主观视角）、焦段与景深倾向、摄影机支撑方式、主光的来源与方向和软硬、色彩与介质质感。视觉风格必须落实为这些具体选择，不能只写风格名称或形容词，也不能用光线和氛围代替事件。
 5. 禁止复用“官方紧急通知”“系统突然规定”“所有线索都指向自己”等万能开场，除非它由本次创意自然产生。不要截取用户句子的前十几个字套入引号。
 6. 每个镜头只承担一个清晰叙事动作；前一镜的可见结果必须成为后一镜的行动条件，结尾回收前文建立的信息。
 7. 每条视频提示词必须贴合目标模型，但模型适配只改变句法、时间描述和必要术语，不得复制固定尾句或增加装饰词。
@@ -249,6 +242,9 @@ export async function POST(request: Request) {
   const referenceNotes=candidate.referenceNotes===undefined||candidate.referenceNotes===null?"":candidate.referenceNotes;
   const duration=candidate.duration;
   if([candidate.genre,candidate.style,candidate.platform,candidate.videoModel].some(value=>typeof value!=="string"||value.length>1000)||typeof referenceNotes!=="string"||referenceNotes.length>2000||typeof duration!=="number"||!Number.isInteger(duration)||duration<1||duration>30)return jsonResponse({error:"创作参数无效或过长。"},400);
+  // Clients that predate the camera style control send nothing and get the default.
+  const cameraStyle=candidate.cameraStyle===undefined||candidate.cameraStyle===null?cameraStyleById("auto"):typeof candidate.cameraStyle==="string"?cameraStyleById(candidate.cameraStyle):undefined;
+  if(!cameraStyle)return jsonResponse({error:"创作参数无效或过长。"},400);
   const body={...candidate,referenceNotes,lockCharacters:candidate.lockCharacters!==false} as unknown as StoryRequest;
 
   let storedConfig:Awaited<ReturnType<typeof getStoredModelConfig>>;
@@ -274,11 +270,11 @@ export async function POST(request: Request) {
     const note=typeof item.note==="string"?item.note.trim().slice(0,500):"";
     return `参考图 ${index+1}｜文件：${name}｜职责：${role}｜用户要求：${note||"无"}`;
   }).join("\n");
-  const prompt = `请完成本次视频创作。先在内部核对用户意图，再一次性返回最终 JSON，不要输出分析过程。\n\n【不可偏离的创作合同】\n核心创意：${body.idea.trim()}\n题材机制：${body.genre}\n视觉风格：${body.style}（只在确有必要时用一个短分句体现）\n成片时长：${body.duration} 秒\n发布平台：${body.platform}\n目标视频模型：${body.videoModel}\n目标镜头数量：${body.duration <= 4 ? 1 : body.duration <= 8 ? 2 : body.duration <= 15 ? 3 : body.duration <= 22 ? 4 : 5}\n角色一致性锁定：${body.lockCharacters ? "开启；人物身份、服装、道具和状态变化必须连续" : "关闭；仍需保持事件因果连续"}\n用户对参考图的补充：${body.referenceNotes?.trim() || "无"}\n参考图片职责清单：${referenceManifest || "无"}\n总时长必须为 ${body.duration} 秒，时间段连续且合计不超过这个时长。1–4 秒只描述一个动作与一个镜头，不强行塞入完整起承转合。多图必须逐张分析职责、身份锚点和冲突，不能遗漏任何一张。\n参考图片：${images.length ? "已提供；只使用会影响人物、动作、道具、空间或连续性的锚点" : "未提供；visualAnalysis 必须为空字符串"}\n\n【输出顺序】\n1. intent：用五个短句锁定谁、目标、阻碍、转折行动和结果。\n2. structure：只写事件因果，不复述风格。\n3. shots：每镜一个动作；前镜结果触发后镜；visual 先写人物和事件。\n4. prompt：按目标模型习惯压缩成可直接提交的短提示，不重复题材、风格和画质词。\n\n目标模型表达规则：${modelFormatGuide[body.videoModel] || modelFormatGuide["通用视频模型"]}\n删除标准：删掉后不影响人物、动作、因果、连续性或用户硬性要求的句子，一律不输出。`;
+  const prompt = `请完成本次视频创作。先在内部核对用户意图，再一次性返回最终 JSON，不要输出分析过程。\n\n【不可偏离的创作合同】\n核心创意：${body.idea.trim()}\n题材机制：${body.genre}\n视觉风格：${body.style}（落实为 direction 中的光线、色彩和介质选择；“跟随创意”表示由内容决定）\n镜头风格：${cameraStyle.name}。${cameraStyle.rule}\n成片时长：${body.duration} 秒\n发布平台：${body.platform}\n目标视频模型：${body.videoModel}\n镜头数量：最多 ${maxShots(body.duration)} 个，由内容决定，可以更少\n角色一致性锁定：${body.lockCharacters ? "开启；人物身份、服装、道具和状态变化必须连续" : "关闭；仍需保持事件因果连续"}\n用户对参考图的补充：${body.referenceNotes?.trim() || "无"}\n参考图片职责清单：${referenceManifest || "无"}\n总时长必须为 ${body.duration} 秒，时间段连续且合计不超过这个时长。1–4 秒只描述一个动作与一个镜头，不强行塞入完整起承转合。多图必须逐张分析职责、身份锚点和冲突，不能遗漏任何一张。\n参考图片：${images.length ? "已提供；只使用会影响人物、动作、道具、空间或连续性的锚点" : "未提供；visualAnalysis 必须为空字符串"}\n\n【输出顺序】\n1. intent：用五个短句锁定谁、目标、阻碍、转折行动和结果。\n2. direction：用两到三句写全片影像方案（视角、焦段与景深、支撑方式、主光来源与方向、色彩与介质）。\n3. structure：只写事件因果，不复述风格。\n4. shots：每镜一个动作；前镜结果触发后镜；visual 先写人物和事件，camera 写清这一镜的拍法。\n5. prompt：按目标模型习惯写成可以单独提交的一段，把拍法和有来源的光线织进动作描述，不写画质词。\n\n目标模型表达规则：${videoModelGuide(body.videoModel)}\n删除标准：删掉后不影响人物、动作、因果、连续性、镜头设计或用户硬性要求的句子，一律不输出。`;
 
   let result:Awaited<ReturnType<typeof callModel>>;
   try{
-    result=await callModel({providerId,baseUrl,apiKey,model:generationModel,system:`${storySystem}\n\n${NARRATIVE_FIRST_SYSTEM}\n\n当前任务优先级：先忠实优化用户的视频画面提示词。对于非剧情创意，不得强行编造冲突和反转，intent 中不适用项可标注无。1–4 秒只保留一个动作与一个镜头。用户指定的视觉特征必须保留。\n\n${languageRule}`,prompt,images,schema:storySchema,schemaName:"frame_story_package",maxTokens:5200,safetyId:await safetyIdentifier(user.userId),reasoningEffort:"medium"});
+    result=await callModel({providerId,baseUrl,apiKey,model:generationModel,system:`${storySystem}\n\n${NARRATIVE_FIRST_SYSTEM}\n\n${CAMERA_LANGUAGE_SYSTEM}\n\n当前任务优先级：先忠实优化用户的视频画面提示词。对于非剧情创意，不得强行编造冲突和反转，intent 中不适用项可标注无。1–4 秒只保留一个动作与一个镜头。用户指定的视觉特征必须保留。\n\n${languageRule}`,prompt,images,schema:storySchema,schemaName:"frame_story_package",maxTokens:7000,safetyId:await safetyIdentifier(user.userId),reasoningEffort:"medium"});
   }catch{
     return jsonResponse({error:`${selectedProvider.name} 连接超时或网络不可用，请稍后重试。`},502);
   }

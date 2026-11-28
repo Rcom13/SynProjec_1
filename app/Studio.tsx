@@ -16,7 +16,12 @@ import {
 import type { Locale } from "./i18n";
 import ImageWorkbench from "./ImageWorkbench";
 import {
-  directingBrief,
+  CAMERA_STYLES,
+  VIDEO_MODEL_NAMES,
+  cameraStyleById,
+  type CameraStyleId,
+} from "./camera-language";
+import {
   formatPrompt,
   formatShot,
   shotDetails,
@@ -53,6 +58,7 @@ type ModelLookup =
 type Result = {
   title: string;
   analysis: string;
+  direction: string;
   shots: PromptShot[];
   locale: Locale;
   model: string;
@@ -220,6 +226,7 @@ export default function Studio({
   const [duration, setDuration] = useState(10),
     [aspect, setAspect] = useState("16:9"),
     [style, setStyle] = useState("电影写实"),
+    [cameraStyle, setCameraStyle] = useState<CameraStyleId>("auto"),
     [locale, setLocale] = useState<Locale>("zh-CN"),
     [targetModel, setTargetModel] = useState("");
   const [references, setReferences] = useState<Reference[]>([]),
@@ -294,6 +301,8 @@ export default function Studio({
           setDuration(draft.duration);
         if (["16:9", "9:16", "1:1"].includes(draft.aspect))
           setAspect(draft.aspect);
+        const savedStyle = cameraStyleById(String(draft.cameraStyle));
+        if (savedStyle) setCameraStyle(savedStyle.id);
       }
     } catch {
       /* Optional storage. */
@@ -309,12 +318,12 @@ export default function Studio({
       try {
         localStorage.setItem(
           "frame-prompt-draft-v1",
-          JSON.stringify({ idea, duration, aspect }),
+          JSON.stringify({ idea, duration, aspect, cameraStyle }),
         );
       } catch {
         /* Optional storage. */
       }
-  }, [idea, duration, aspect, restored]);
+  }, [idea, duration, aspect, cameraStyle, restored]);
   useEffect(() => {
     if (!user) return;
     const abort = new AbortController();
@@ -564,6 +573,7 @@ export default function Studio({
             idea: idea.trim(),
             genre: "视频提示词优化",
             style,
+            cameraStyle,
             duration,
             platform: `RunningHub / 通用视频画布 · ${aspect}`,
             videoModel: targetModel.trim() || "通用视频模型",
@@ -575,7 +585,6 @@ export default function Studio({
               note,
             })),
             referenceImage: references.length === 1 ? references[0].data : null,
-            referenceNotes: directingBrief(aspect, duration),
           }),
         }),
       );
@@ -600,6 +609,8 @@ export default function Studio({
             : "你的视频提示词",
         analysis:
           typeof data.visualAnalysis === "string" ? data.visualAnalysis : "",
+        direction:
+          typeof data.story?.direction === "string" ? data.story.direction : "",
         shots: data.shots,
         model: data.generatedBy || config.model,
         duration,
@@ -607,7 +618,9 @@ export default function Studio({
         locale,
       };
       setResult(next);
-      setPrompt(formatPrompt(next.shots, locale, duration, aspect));
+      setPrompt(
+        formatPrompt(next.shots, locale, duration, aspect, next.direction),
+      );
       setTab("prompt");
       setStale(false);
       setNotice("提示词已生成，可编辑后复制");
@@ -1010,6 +1023,24 @@ export default function Studio({
                   </select>
                 </label>
                 <label>
+                  镜头风格
+                  <select
+                    aria-label="镜头风格"
+                    aria-describedby="camera-style-hint"
+                    value={cameraStyle}
+                    onChange={(event) => {
+                      setCameraStyle(event.target.value as CameraStyleId);
+                      changed();
+                    }}
+                  >
+                    {CAMERA_STYLES.map(({ id, name }) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
                   提示词语言
                   <select
                     aria-label="提示词语言"
@@ -1026,6 +1057,9 @@ export default function Studio({
                   </select>
                 </label>
               </div>
+              <p className="field-hint camera-style-hint" id="camera-style-hint">
+                镜头风格 · {cameraStyleById(cameraStyle)?.detail}
+              </p>
               <details className="advanced">
                 <summary>
                   目标模型 <span>{targetModel || "通用视频模型"}</span>
@@ -1035,12 +1069,18 @@ export default function Studio({
                   id="target-model"
                   placeholder="如 Wan、Seedance；留空使用通用表达"
                   maxLength={80}
+                  list="target-model-options"
                   value={targetModel}
                   onChange={(event) => {
                     setTargetModel(event.target.value);
                     changed();
                   }}
                 />
+                <datalist id="target-model-options">
+                  {VIDEO_MODEL_NAMES.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
                 <p className="field-hint">
                   时长是提示词的规划目标，实际可生成时长由目标视频模型决定。
                 </p>
@@ -1115,6 +1155,12 @@ export default function Studio({
                       : "完整提示词包含每个镜头的动作、运镜与声音细节。"}
                   </p>
                 </div>
+                {result.direction && (
+                  <div className="visual-plan">
+                    <h4>影像方案</h4>
+                    <p>{result.direction}</p>
+                  </div>
+                )}
                 <div className="result-tabs" role="group" aria-label="结果视图">
                   <button
                     type="button"
