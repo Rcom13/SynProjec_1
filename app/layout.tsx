@@ -1,8 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import "./comfy-workflow.css";
-import "./video-studio.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -21,19 +19,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "FRAME｜AI 故事、ComfyUI 工作流与视频生成工作台",
-  description: "从剧情分镜、ComfyUI 节点工作流到图片与 AI 视频生成，让创意直接进入生产流程。",
-  openGraph: {
-    title: "FRAME｜AI CREATIVE OS",
-    description: "AI 剧情 · ComfyUI 工作流 · 图片生成 · AI 视频制作",
-    images: ["https://story-forge-cn.rjins.chatgpt.site/og-v4.png"],
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "FRAME｜AI CREATIVE OS",
-    description: "AI 剧情 · ComfyUI 工作流 · 图片生成 · AI 视频制作",
-    images: ["https://story-forge-cn.rjins.chatgpt.site/og-v4.png"],
-  },
+  title: "FRAME｜视频提示词工作台",
+  description:
+    "从文字、单张或多张参考图出发，规划 1–30 秒视频，生成可编辑、可复制的视频提示词。",
 };
 
 export default function RootLayout({
