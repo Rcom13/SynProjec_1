@@ -29,6 +29,15 @@ export function hasOutputReference(text: string) {
   return outputReference.test(text);
 }
 
+export function replaceImageReferences(
+  text: string,
+  describe: (number: number) => string,
+) {
+  return text.replace(imageReference, (_, value: string) =>
+    describe(Number(value)),
+  );
+}
+
 export function activeImageReference(text: string, caret: number) {
   const query = /[@＠](?:图(?:片)?)?([0-9]{0,15})$/.exec(text.slice(0, caret));
   if (!query) return null;

@@ -1580,6 +1580,16 @@ input[type="range"]::-moz-range-thumb {
 #image-prompt {
   min-height: 148px;
 }
+.image-mode-tabs button {
+  justify-content: center;
+  text-align: center;
+}
+.image-references {
+  margin-bottom: 16px;
+}
+.image-reference-hint {
+  margin-top: 7px;
+}
 .image-count {
   margin: 5px 0 17px;
   text-align: right;

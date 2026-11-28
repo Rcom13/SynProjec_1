@@ -192,6 +192,62 @@ test("image discovery and generation reuse a saved OpenAI key without switching 
   assert.equal((await runImage()).status, 502);
 });
 
+test("Grok uses its own image catalog and sends only cited images in cue order", async t => {
+  const connection = { providerId: "xai", apiBaseUrl: "https://api.x.ai/v1" };
+  const model = "grok-imagine-image-2.0";
+  const key = "xai-test-image-fixture-key";
+  const images = [10, 20, 30].map(number => ({ number, data: `data:image/png;base64,${Buffer.from(`image-${number}`).toString("base64")}` }));
+  await saveConfig({ providerId: "openai", apiBaseUrl: "https://api.openai.com/v1", model: "gpt-6-sol" });
+  assert.equal((await saveConfig({ ...connection, model: "grok-4.7", apiKey: key })).status, 200);
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${key}`);
+    assert.equal(init.redirect, "manual");
+    if (String(url).endsWith("/image-generation-models")) return Response.json({ models: [{ id: model }, { id: "grok-4.7" }, { id: "gpt-image-2" }] });
+    assert.equal(String(url), "https://api.x.ai/v1/images/edits");
+    const body = JSON.parse(init.body);
+    seen.push(body);
+    assert.equal(body.response_format, "b64_json");
+    assert.equal(body.aspect_ratio, "2:3");
+    return Response.json({ data: [{ b64_json: Buffer.from([255, 216, 255, 224, 0, 0]).toString("base64") }] });
+  });
+  const catalog = await modelConfig.POST(post("/api/model-config", { ...connection, action: "discover-image" }));
+  assert.deepEqual((await catalog.json()).models, [{ id: model, label: model }]);
+  const run = (overrides) => generateImage.POST(post("/api/generate-image", { ...connection, model, size: "1024x1536", ...overrides }));
+  assert.equal((await run({ mode: "multi", referenceImages: images, prompt: "把 @图片30 的伞放到 @图片10 的街道。" })).headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(seen[0].images, [images[2], images[0]].map(({ data }) => ({ type: "image_url", url: data })));
+  assert.match(seen[0].prompt, /第1张参考图 的伞放到 第2张参考图 的街道/);
+  assert.doesNotMatch(seen[0].prompt, /@图片/);
+  assert.equal((await run({ mode: "single", referenceImages: [images[1]], prompt: "把背景改成雨夜。" })).status, 200);
+  assert.deepEqual(seen[1].image, { type: "image_url", url: images[1].data });
+  assert.equal(seen[1].images, undefined);
+  assert.equal((await run({ mode: "multi", referenceImages: images, prompt: "雨夜。" })).status, 400);
+  assert.equal((await run({ mode: "multi", referenceImages: images, prompt: "特写 @图片9 的雨伞。" })).status, 400);
+  assert.equal((await run({ mode: "text", model: "gpt-image-2", prompt: "雨夜。" })).status, 400);
+  assert.equal(seen.length, 2);
+});
+
+test("OpenAI editing sends cited images as multipart files, while plain generation stays JSON", async t => {
+  const connection = { providerId: "openai", apiBaseUrl: "https://api.openai.com/v1" };
+  const model = "gpt-image-2.6-flare";
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=";
+  await saveConfig({ ...connection, model: "gpt-6-sol" });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), "https://api.openai.com/v1/images/edits");
+    assert.equal(new Headers(init.headers).get("content-type"), null, "the runtime sets the multipart boundary");
+    const files = init.body.getAll("image[]");
+    assert.deepEqual(await Promise.all(files.map(async file => Buffer.from(await file.arrayBuffer()).toString())), ["foreground", "backdrop"]);
+    assert.match(init.body.get("prompt"), /第1张参考图.*第2张参考图/);
+    return Response.json({ data: [{ b64_json: png }] });
+  });
+  const response = await generateImage.POST(post("/api/generate-image", {
+    ...connection, model, mode: "multi", size: "1024x1024", prompt: "把 @图片2 的人物放进 @图片1 的场景。",
+    referenceImages: ["backdrop", "foreground"].map((value, index) => ({ number: index + 1, data: `data:image/png;base64,${Buffer.from(value).toString("base64")}` })),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/png");
+});
+
 test("image generation validates account ownership, origin, and model inputs before calling a provider", async t => {
   const calls = mockProvider(t);
   const input = { providerId: "openai", apiBaseUrl: "https://api.openai.com/v1", prompt: "蓝色雨伞", model: "gpt-image-2.6-flare", size: "1024x1024" };

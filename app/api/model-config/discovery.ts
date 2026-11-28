@@ -1,5 +1,5 @@
 import { apiReply, readProviderJson, safeModelId } from "../../api-security";
-import { isImageModel } from "../../image-models";
+import { imageProvider, isImageModel } from "../../image-models";
 import { resolveProvider } from "../../model-providers";
 
 type ModelOption = { id: string; label: string };
@@ -58,8 +58,13 @@ export async function discoverModels(
   const provider = resolveProvider(providerId, baseUrl);
   const isGemini = provider.protocol === "gemini";
   const isAnthropic = provider.protocol === "anthropic";
+  const requestedImageProvider =
+    purpose === "image"
+      ? imageProvider({ providerId, apiBaseUrl: baseUrl })
+      : undefined;
+  const isXaiImage = requestedImageProvider?.id === "xai";
   const endpoint = new URL(
-    `${baseUrl}/models${provider.id === "openrouter" ? "/user" : ""}`,
+    `${baseUrl}/${isXaiImage ? "image-generation-models" : provider.id === "openrouter" ? "models/user" : "models"}`,
   );
   const headers = new Headers({ accept: "application/json" });
   if (isGemini) headers.set("x-goog-api-key", apiKey);
@@ -86,7 +91,7 @@ export async function discoverModels(
       const catalog = record(
         await readProviderJson(response, MAX_CATALOG_BYTES),
       );
-      const entries = isGemini ? catalog.models : catalog.data;
+      const entries = isGemini || isXaiImage ? catalog.models : catalog.data;
       if (!Array.isArray(entries)) {
         return apiReply(
           { error: "服务商返回的内容不是可识别的模型列表，请检查 API 地址。" },
@@ -106,12 +111,12 @@ export async function discoverModels(
         )
           continue;
         const output = record(entry.architecture).output_modalities;
-        const supported =
-          purpose === "image"
-            ? isImageModel(id)
-            : Array.isArray(output)
+        const supported = requestedImageProvider
+          ? isImageModel(id, requestedImageProvider.id)
+          : !isImageModel(id, "xai") &&
+            (Array.isArray(output)
               ? output.includes("text")
-              : !nonTextModel.test(id);
+              : !nonTextModel.test(id));
         if (!supported) continue;
         const displayName = isGemini
           ? entry.displayName

@@ -22,7 +22,7 @@ import {
   safeModelId,
 } from "../../api-security";
 import { discoverModels } from "./discovery";
-import { isImageConnection } from "../../image-models";
+import { imageProvider } from "../../image-models";
 
 export const dynamic = "force-dynamic";
 
@@ -121,8 +121,11 @@ export async function POST(request: Request) {
   if (apiKey && apiKey.length < 12)
     return reply({ error: "API Key 不完整。" }, 400);
   if (discovery) {
-    if (action === "discover-image" && !isImageConnection(connection))
-      return reply({ error: "文生图目前需要 OpenAI 官方连接。" }, 400);
+    if (action === "discover-image" && !imageProvider(connection))
+      return reply(
+        { error: "请选择 OpenAI 或 Grok (xAI) 官方连接生成图片。" },
+        400,
+      );
     try {
       const key =
         apiKey ?? (await getSavedConnectionKey(user.userId, connection));

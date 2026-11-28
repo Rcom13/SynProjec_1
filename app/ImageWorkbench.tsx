@@ -1,12 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
+import {
+  imageProvider,
   imageSizes,
-  isImageConnection,
   MAX_IMAGE_PROMPT,
+  type ImageMode,
 } from "./image-models";
 import { providerById } from "./model-providers";
+import { prepareReferenceImage } from "./reference-image";
+import { removeImageReferences, sceneParagraphs } from "./scene-references";
+import SceneInput from "./SceneInput";
 
 type Connection = {
   providerId: string;
@@ -15,6 +25,17 @@ type Connection = {
 };
 type ImageModel = { id: string; label: string };
 type Catalog = { connection: string; models?: ImageModel[]; error?: string };
+type Reference = { number: number; name: string; data: string };
+const modes = [
+  { id: "text", label: "文生图" },
+  { id: "single", label: "单图生图" },
+  { id: "multi", label: "多图生图" },
+] as const;
+const downloads: Record<string, { label: string; extension: string }> = {
+  "image/png": { label: "PNG", extension: "png" },
+  "image/jpeg": { label: "JPEG", extension: "jpg" },
+  "image/webp": { label: "WebP", extension: "webp" },
+};
 
 const imageExample =
   "一间雨后的深夜唱片店，橱窗映出街边霓虹。一个人撑着透明雨伞站在门外，暖黄灯光落在潮湿人行道上。35 毫米胶片质感，低机位，细节自然。";
@@ -34,22 +55,22 @@ export default function ImageWorkbench({
   visible,
   signedIn,
   configLoading,
-  connections,
   activeConnection,
   openSettings,
 }: {
   visible: boolean;
   signedIn: boolean;
   configLoading: boolean;
-  connections: Connection[];
   activeConnection: Connection | null;
   openSettings: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
+  const [mode, setMode] = useState<ImageMode>("text");
+  const [references, setReferences] = useState<Reference[]>([]);
+  const [imageLoading, setImageLoading] = useState(false);
   const [size, setSize] = useState<(typeof imageSizes)[number]["id"]>(
     imageSizes[0].id,
   );
-  const [chosenConnection, setChosenConnection] = useState("");
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [retry, setRetry] = useState(0);
   const [chosenModel, setChosenModel] = useState("");
@@ -58,21 +79,20 @@ export default function ImageWorkbench({
   const [result, setResult] = useState<{
     url: string;
     model: string;
-    size: string;
+    ratio: string;
+    download: (typeof downloads)[string];
   } | null>(null);
   const request = useRef<AbortController | null>(null);
+  const promptField = useRef<HTMLTextAreaElement>(null);
+  const fileField = useRef<HTMLInputElement>(null);
+  const nextReferenceNumber = useRef(1);
 
-  const eligible = connections.filter(
-    (connection) => connection.hasApiKey && isImageConnection(connection),
-  );
+  const provider = activeConnection
+    ? imageProvider(activeConnection)
+    : undefined;
   const connection =
-    eligible.find((item) => connectionKey(item) === chosenConnection) ??
-    eligible.find(
-      (item) =>
-        activeConnection &&
-        connectionKey(item) === connectionKey(activeConnection),
-    ) ??
-    eligible[0];
+    activeConnection?.hasApiKey && provider ? activeConnection : null;
+  const maxReferences = mode === "single" ? 1 : (provider?.maxReferences ?? 6);
   const providerId = connection?.providerId;
   const apiBaseUrl = connection?.apiBaseUrl;
   const key = connection ? connectionKey(connection) : "";
@@ -80,7 +100,7 @@ export default function ImageWorkbench({
   const models = currentCatalog?.models;
   const model =
     models?.find((item) => item.id === chosenModel)?.id ??
-    models?.find((item) => item.id === "gpt-image-2.6-flare")?.id ??
+    models?.find((item) => item.id === provider?.preferredModel)?.id ??
     models?.[0]?.id ??
     "";
 
@@ -126,7 +146,7 @@ export default function ImageWorkbench({
     }
     void loadModels();
     return () => controller.abort();
-  }, [visible, signedIn, providerId, apiBaseUrl, key, retry]);
+  }, [visible, signedIn, providerId, apiBaseUrl, key, retry, activeConnection]);
 
   useEffect(() => () => request.current?.abort(), []);
   useEffect(
@@ -136,16 +156,94 @@ export default function ImageWorkbench({
     [result],
   );
 
+  function switchMode(next: ImageMode) {
+    if (mode === next) return;
+    setMode(next);
+    setError("");
+    if (next === "text")
+      setPrompt(prompt.split("\n").map(removeImageReferences).join("\n"));
+    if (next === "single" && references.length > 1)
+      setReferences(references.slice(0, 1));
+  }
+
+  async function addReferences(event: ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!selected.length) return;
+    if (selected.length + references.length > maxReferences) {
+      setError(`当前模式最多可添加 ${maxReferences} 张参考图。`);
+      return;
+    }
+    setError("");
+    setImageLoading(true);
+    try {
+      const images = await Promise.all(selected.map(prepareReferenceImage));
+      const reserved = new Set(
+        sceneParagraphs(promptField.current?.value ?? prompt).flatMap(
+          ({ numbers }) => numbers,
+        ),
+      );
+      const numbered = images.map((image) => {
+        while (reserved.has(nextReferenceNumber.current))
+          nextReferenceNumber.current++;
+        return { ...image, number: nextReferenceNumber.current++ };
+      });
+      setReferences((previous) => [...previous, ...numbered]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "图片处理失败。");
+    } finally {
+      setImageLoading(false);
+    }
+  }
+
   async function generate(event: FormEvent) {
     event.preventDefault();
     if (
       request.current ||
+      imageLoading ||
       !providerId ||
       !apiBaseUrl ||
       !model ||
       !prompt.trim()
     )
       return;
+    const numbers = new Set(
+      sceneParagraphs(prompt).flatMap((part) => part.numbers),
+    );
+    if (
+      (mode === "single" && references.length !== 1) ||
+      (mode === "multi" && references.length < 2)
+    ) {
+      setError(
+        mode === "single" ? "请添加一张参考图。" : "请添加至少两张参考图。",
+      );
+      return;
+    }
+    if (mode === "multi" && !numbers.size) {
+      setError("请在画面输入中用 @ 点名要使用的参考图。");
+      promptField.current?.focus();
+      return;
+    }
+    if (mode !== "text") {
+      const missing = [...numbers].find(
+        (number) => !references.some((item) => item.number === number),
+      );
+      if (missing !== undefined) {
+        setError(`图片 ${missing} 已移除或未上传，请重新选择。`);
+        promptField.current?.focus();
+        return;
+      }
+    }
+    const attachments =
+      mode === "text"
+        ? []
+        : mode === "single"
+          ? references
+          : references.filter(({ number }) => numbers.has(number));
+    if (attachments.length > maxReferences) {
+      setError(`当前供应商每次最多使用 ${maxReferences} 张参考图。`);
+      return;
+    }
     const controller = new AbortController();
     const timeout = AbortSignal.timeout(135_000);
     request.current = controller;
@@ -159,17 +257,28 @@ export default function ImageWorkbench({
           providerId,
           apiBaseUrl,
           model,
+          mode,
           prompt: prompt.trim(),
           size,
+          referenceImages: attachments.map(({ number, data }) => ({
+            number,
+            data,
+          })),
         }),
         signal: AbortSignal.any([controller.signal, timeout]),
       });
       if (!response.ok) throw await requestError(response);
       const image = await response.blob();
-      if (image.type !== "image/png" || !image.size)
-        throw new Error("服务没有返回可预览的 PNG 图片。");
+      const download = downloads[image.type];
+      if (!download || !image.size)
+        throw new Error("服务没有返回可预览的图片。");
       if (!controller.signal.aborted)
-        setResult({ url: URL.createObjectURL(image), model, size });
+        setResult({
+          url: URL.createObjectURL(image),
+          model,
+          ratio: imageSizes.find((item) => item.id === size)!.ratio,
+          download,
+        });
     } catch (cause) {
       setError(
         controller.signal.aborted
@@ -199,25 +308,146 @@ export default function ImageWorkbench({
         </div>
         <fieldset disabled={loading}>
           <legend className="sr-only">图片生成参数</legend>
+          <div
+            className="mode-tabs image-mode-tabs"
+            role="group"
+            aria-label="图片生成方式"
+          >
+            {modes.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                aria-pressed={mode === item.id}
+                className={mode === item.id ? "active" : undefined}
+                disabled={imageLoading}
+                onClick={() => switchMode(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {mode !== "text" && (
+            <div className="reference-section image-references">
+              <div className="field-top">
+                <label htmlFor="image-reference-files">
+                  参考图片{" "}
+                  <span>
+                    {references.length} / {maxReferences}
+                  </span>
+                </label>
+                <span>JPG / PNG / WebP · 每张 ≤ 10 MB</span>
+              </div>
+              <input
+                id="image-reference-files"
+                className="file-input"
+                ref={fileField}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple={mode === "multi"}
+                onChange={addReferences}
+                disabled={imageLoading}
+              />
+              <div className="reference-grid">
+                {references.map((image) => (
+                  <article key={image.number} className="reference-card">
+                    <div className="reference-thumbnail">
+                      <img
+                        src={image.data}
+                        alt={`图片${image.number}：${image.name}`}
+                      />
+                      <span>图片{image.number}</span>
+                      <button
+                        type="button"
+                        disabled={imageLoading}
+                        aria-label={`移除参考图 ${image.number}`}
+                        onClick={() => {
+                          setReferences((previous) =>
+                            previous.filter(
+                              (item) => item.number !== image.number,
+                            ),
+                          );
+                          setError("");
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <p className="reference-file-name" title={image.name}>
+                      {image.name}
+                    </p>
+                  </article>
+                ))}
+                {references.length < maxReferences && (
+                  <button
+                    type="button"
+                    className="upload-tile"
+                    disabled={imageLoading}
+                    onClick={() => fileField.current?.click()}
+                  >
+                    <strong>
+                      {imageLoading ? "正在处理图片…" : "添加参考图"}
+                    </strong>
+                    <small>
+                      {mode === "single"
+                        ? "上传一张底图"
+                        : `上传两至 ${maxReferences} 张`}
+                    </small>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <div className="image-prompt-label">
             <label htmlFor="image-prompt">描述你想生成的图片</label>
             <button
               className="model-lookup-retry"
               type="button"
-              onClick={() => setPrompt(imageExample)}
+              onClick={() => {
+                setError("");
+                const [first, second] = references;
+                setPrompt(
+                  mode === "multi" && first && second
+                    ? `保留 @图片${first.number} 的主体，放入 @图片${second.number} 的场景，使用雨后柔和的自然光。`
+                    : mode === "single"
+                      ? "保留主体和构图，把背景改成雨后街道，窗内透出暖黄灯光。"
+                      : imageExample,
+                );
+              }}
             >
               填入示例
             </button>
           </div>
-          <textarea
+          <SceneInput
+            key={mode}
             id="image-prompt"
+            field={promptField}
             value={prompt}
+            images={references}
+            enabled={mode !== "text"}
+            hintId="image-reference-hint"
+            pickerLabel="引用画面里的图片"
             maxLength={MAX_IMAGE_PROMPT}
-            required
             rows={6}
-            onChange={(event) => setPrompt(event.target.value)}
-            placeholder="例如，雨后的街道，暖色灯光映在石板路上。描述主体、构图、光线或风格。"
+            onChange={(value) => {
+              setPrompt(value);
+              setError("");
+            }}
+            placeholder={
+              mode === "text"
+                ? "例如，雨后的街道，暖色灯光映在石板路上。描述主体、构图、光线或风格。"
+                : "输入 @ 选图，再写清要保留或改变的对象和细节。"
+            }
           />
+          {mode !== "text" && (
+            <p
+              className="field-hint image-reference-hint"
+              id="image-reference-hint"
+            >
+              {mode === "single"
+                ? "直接描述要修改的地方，也可以用 @ 点名底图。"
+                : "输入 @ 点名要用的参考图，上传但未点名的图片会留在本地。"}
+            </p>
+          )}
           <p className="image-count field-hint">
             {prompt.length} / {MAX_IMAGE_PROMPT}
           </p>
@@ -247,25 +477,6 @@ export default function ImageWorkbench({
               ))}
             </div>
           </div>
-          {eligible.length > 1 && (
-            <label className="image-model-label">
-              图像连接
-              <select
-                value={key}
-                onChange={(event) => {
-                  setChosenConnection(event.target.value);
-                  setChosenModel("");
-                  setError("");
-                }}
-              >
-                {eligible.map((item) => (
-                  <option key={connectionKey(item)} value={connectionKey(item)}>
-                    {providerById(item.providerId).name} · {item.apiBaseUrl}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <label className="image-model-label">
             图像模型
             <select
@@ -293,13 +504,15 @@ export default function ImageWorkbench({
                 : configLoading
                   ? "正在读取账户连接…"
                   : !connection
-                    ? "请在模型设置中添加 OpenAI 连接。"
+                    ? activeConnection
+                      ? `当前是 ${providerById(activeConnection.providerId).name}。请在模型设置中切换到 OpenAI 或 Grok (xAI) 官方连接。`
+                      : "请在模型设置中启用 OpenAI 或 Grok (xAI) 官方连接。"
                     : (currentCatalog?.error ??
                       (models
                         ? models.length
-                          ? `${models.length} 个可选图像模型。`
-                          : "此 OpenAI 连接未返回可用的图像模型。"
-                        : "正在读取图像模型…"))}
+                          ? `${provider?.name} · ${models.length} 个可选图像模型。`
+                          : `此 ${provider?.name} 连接未返回可用的图像模型。`
+                        : `正在读取 ${provider?.name} 图像模型…`))}
             </p>
             {connection && currentCatalog && !models?.length && (
               <button
@@ -340,7 +553,7 @@ export default function ImageWorkbench({
             <button
               className="generate-button"
               type="submit"
-              disabled={loading || !model || !prompt.trim()}
+              disabled={loading || imageLoading || !model || !prompt.trim()}
             >
               {loading ? "正在生成图片…" : "生成图片"}
             </button>
@@ -366,19 +579,20 @@ export default function ImageWorkbench({
             <a
               className="image-download"
               href={result.url}
-              download="FRAME-image.png"
+              download={`FRAME-image.${result.download.extension}`}
             >
-              下载 PNG<span aria-hidden="true">↓</span>
+              下载 {result.download.label}
+              <span aria-hidden="true">↓</span>
             </a>
           )}
         </div>
         {result ? (
           <figure className="generated-frame">
-            {/* eslint-disable-next-line @next/next/no-img-element -- Images are returned as same-origin PNG blobs. */}
-            <img src={result.url} alt="本次根据文字描述生成的图片" />
+            {/* eslint-disable-next-line @next/next/no-img-element -- The image is a local blob. */}
+            <img src={result.url} alt="本次生成的图片" />
             <figcaption>
               {result.model}
-              <span>{result.size.replace("x", " × ")}</span>
+              <span>{result.ratio}</span>
             </figcaption>
           </figure>
         ) : (
