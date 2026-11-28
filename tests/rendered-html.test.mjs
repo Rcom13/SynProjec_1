@@ -117,7 +117,7 @@ test("the browser keeps only the text draft; keys and images go to the server", 
 
 test("data saved by removed features is kept: migrations only ever add tables", () => {
   const tables = createD1().sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(row => row.name);
-  assert.deepEqual(tables, ["api_rate_limits", "comfy_backend_configs", "image_generation_configs", "model_configs", "model_service_connections", "video_generation_configs"]);
+  assert.deepEqual(tables, ["api_rate_limits", "comfy_backend_configs", "image_generation_configs", "model_configs", "model_service_connections", "saved_model_connections", "video_generation_configs"]);
 
   const migrations = new URL("../drizzle/", import.meta.url);
   for (const file of readdirSync(migrations).filter(name => name.endsWith(".sql"))) {

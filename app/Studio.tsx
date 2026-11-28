@@ -38,6 +38,13 @@ type Config = {
   model: string;
   hasApiKey: boolean;
 };
+type ConnectionIdentity = Pick<Config, "providerId" | "apiBaseUrl">;
+type ConnectionMutation = ConnectionIdentity & {
+  model?: string;
+  apiKey?: string;
+  action?: "activate";
+};
+type ConnectionState = { config: Config | null; connections: Config[] };
 type ModelOption = { id: string; label: string };
 type ModelLookup =
   | { models: ModelOption[]; error?: never }
@@ -202,6 +209,31 @@ function usableModelEndpoint(value: string) {
   }
 }
 
+function connectionIdentity({ providerId, apiBaseUrl }: ConnectionIdentity) {
+  return JSON.stringify([providerId, apiBaseUrl]);
+}
+
+function modelConnectionState(data: Partial<ConnectionState>): ConnectionState {
+  const config = data.config ?? null;
+  return {
+    config,
+    connections: Array.isArray(data.connections)
+      ? data.connections
+      : config
+        ? [config]
+        : [],
+  };
+}
+
+function connectionLabel(connection: Config) {
+  const provider = providerById(connection.providerId);
+  const endpoint =
+    provider.baseUrl === connection.apiBaseUrl
+      ? ""
+      : ` · ${connection.apiBaseUrl.replace(/^https:\/\//, "").slice(0, 70)}`;
+  return `${provider.name}${endpoint} · ${connection.model}`;
+}
+
 export default function Studio({
   user,
 }: {
@@ -225,23 +257,36 @@ export default function Studio({
   const [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [configError, setConfigError] = useState("");
-  const [config, setConfig] = useState<Config | null>(null),
-    [configLoading, setConfigLoading] = useState(Boolean(user));
+  const [{ config, connections }, setConnectionState] =
+    useState<ConnectionState>({ config: null, connections: [] });
+  const [configLoading, setConfigLoading] = useState(Boolean(user));
+  const [editingConnection, setEditingConnection] = useState("");
   const [providerId, setProviderId] = useState("openai"),
     [apiBaseUrl, setApiBaseUrl] = useState(providerById("openai").baseUrl),
     [model, setModel] = useState(""),
     [apiKey, setApiKey] = useState(""),
-    [saving, setSaving] = useState(false);
+    [saving, setSaving] = useState<"save" | "activate" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelLookup, setModelLookup] = useState<ModelLookup | null>(null);
   const [lookupVersion, setLookupVersion] = useState(0);
   const lookupController = useRef<AbortController | null>(null);
   const normalizedEndpoint = normalizeBaseUrl(apiBaseUrl);
   const enteredKey = apiKey.trim();
-  const canReuseKey = Boolean(
-    config?.hasApiKey &&
-      config.providerId === providerId &&
-      config.apiBaseUrl === normalizedEndpoint,
+  const activeIdentity = config ? connectionIdentity(config) : "";
+  const draftIdentity = connectionIdentity({
+    providerId,
+    apiBaseUrl: normalizedEndpoint,
+  });
+  const savedDraft = connections.find(
+    (item) => connectionIdentity(item) === draftIdentity,
+  );
+  const canReuseKey = Boolean(savedDraft?.hasApiKey);
+  const canActivate = Boolean(
+    savedDraft &&
+      draftIdentity === editingConnection &&
+      draftIdentity !== activeIdentity &&
+      !enteredKey &&
+      model === savedDraft.model,
   );
   const missingLookupInput = !usableModelEndpoint(normalizedEndpoint)
     ? "填写有效的 HTTPS API 地址后，FRAME 会自动读取模型。"
@@ -316,11 +361,14 @@ export default function Studio({
     })
       .then(readReply)
       .then((data) => {
-        if (data.config) {
-          setConfig(data.config);
-          setProviderId(data.config.providerId);
-          setApiBaseUrl(data.config.apiBaseUrl);
-          setModel(data.config.model);
+        const state = modelConnectionState(data);
+        setConnectionState(state);
+        const initial = state.config ?? state.connections[0];
+        if (initial) {
+          setEditingConnection(connectionIdentity(initial));
+          setProviderId(initial.providerId);
+          setApiBaseUrl(initial.apiBaseUrl);
+          setModel(initial.model);
         }
       })
       .catch((cause) => {
@@ -450,10 +498,16 @@ export default function Studio({
       if (version === uploadVersion.current) setImageLoading(false);
     }
   }
+  function editConnection(connection?: Config | null) {
+    setEditingConnection(connection ? connectionIdentity(connection) : "");
+    setProviderId(connection?.providerId ?? "openai");
+    setApiBaseUrl(connection?.apiBaseUrl ?? providerById("openai").baseUrl);
+    setModel(connection?.model ?? "");
+    setApiKey("");
+    refreshModelLookup();
+  }
   function openSettings() {
-    setProviderId(config?.providerId ?? "openai");
-    setApiBaseUrl(config?.apiBaseUrl ?? providerById("openai").baseUrl);
-    setModel(config?.model ?? "");
+    editConnection(config ?? connections[0]);
     setSettingsOpen(true);
     dialog.current?.showModal();
   }
@@ -472,7 +526,24 @@ export default function Studio({
   async function saveConfig(event: FormEvent) {
     event.preventDefault();
     if (!user || saving || !selectedModel) return;
-    setSaving(true);
+    await updateConfig({
+      providerId,
+      apiBaseUrl: normalizedEndpoint,
+      model: selectedModel,
+      apiKey: enteredKey || undefined,
+    });
+  }
+  async function activateConfig() {
+    if (!user || saving || !canActivate) return;
+    await updateConfig({
+      providerId,
+      apiBaseUrl: normalizedEndpoint,
+      action: "activate",
+    });
+  }
+  async function updateConfig(body: ConnectionMutation) {
+    const activating = body.action === "activate";
+    setSaving(activating ? "activate" : "save");
     setConfigError("");
     try {
       const data = await readReply(
@@ -480,21 +551,18 @@ export default function Studio({
           signal: AbortSignal.timeout(30000),
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            providerId,
-            apiBaseUrl: normalizedEndpoint,
-            model: selectedModel,
-            apiKey: enteredKey || undefined,
-          }),
+          body: JSON.stringify(body),
         }),
       );
-      setConfig(data.config);
+      setConnectionState(modelConnectionState(data));
       dialog.current?.close();
-      setNotice("模型配置已保存");
+      setNotice(activating ? "已切换模型连接" : "模型连接已保存并启用");
     } catch (cause) {
-      setConfigError(cause instanceof Error ? cause.message : "配置保存失败。");
+      setConfigError(
+        cause instanceof Error ? cause.message : "暂时无法更新模型连接。",
+      );
     } finally {
-      setSaving(false);
+      setSaving(null);
     }
   }
   async function generate(event: FormEvent) {
@@ -652,7 +720,11 @@ export default function Studio({
               ))}
             </select>
           </label>
-          <button className="model-button" onClick={openSettings}>
+          <button
+            className="model-button"
+            onClick={openSettings}
+            title={config ? connectionLabel(config) : undefined}
+          >
             <Icon name="settings" size={17} />
             <span>
               {configLoading
@@ -1244,14 +1316,14 @@ export default function Studio({
           <button
             type="button"
             aria-label="关闭模型设置"
-            disabled={saving}
+            disabled={Boolean(saving)}
             onClick={() => dialog.current?.close()}
           >
             <Icon name="close" />
           </button>
         </div>
         <p className="settings-intro">
-          使用语言模型理解创意与参考图，输出视频提示词。
+          已保存的连接会跟随账号，可随时切换提示词生成所用的模型。
         </p>
         {user && (
           <p className="settings-account">
@@ -1268,7 +1340,47 @@ export default function Studio({
           </div>
         ) : (
           <form onSubmit={saveConfig}>
-            <fieldset disabled={saving || configLoading}>
+            <fieldset disabled={Boolean(saving) || configLoading}>
+              {connections.length > 0 && (
+                <div className="saved-connections">
+                  <label>
+                    已保存的连接
+                    <select
+                      value={editingConnection}
+                      onChange={(event) => {
+                        const id = event.target.value;
+                        editConnection(
+                          connections.find(
+                            (item) => connectionIdentity(item) === id,
+                          ),
+                        );
+                      }}
+                    >
+                      {connections.map((connection) => {
+                        const id = connectionIdentity(connection);
+                        return (
+                          <option key={id} value={id}>
+                            {connectionLabel(connection)}
+                            {id === activeIdentity ? "（当前使用）" : ""}
+                          </option>
+                        );
+                      })}
+                      <option value="">＋ 添加连接</option>
+                    </select>
+                  </label>
+                  {editingConnection &&
+                    editingConnection !== activeIdentity && (
+                      <button
+                        type="button"
+                        className="use-saved-connection"
+                        disabled={!canActivate}
+                        onClick={activateConfig}
+                      >
+                        {saving === "activate" ? "正在切换…" : "切换使用"}
+                      </button>
+                    )}
+                </div>
+              )}
               <label>
                 服务商
                 <select
@@ -1294,9 +1406,13 @@ export default function Studio({
                   type="url"
                   value={apiBaseUrl}
                   onChange={(event) => {
-                    setApiBaseUrl(event.target.value);
-                    setModel("");
-                    refreshModelLookup();
+                    const address = event.target.value;
+                    setApiBaseUrl(address);
+                    if (normalizeBaseUrl(address) !== normalizedEndpoint) {
+                      setApiKey("");
+                      setModel("");
+                      refreshModelLookup();
+                    }
                   }}
                   placeholder="https://…/v1"
                   required
@@ -1379,9 +1495,9 @@ export default function Studio({
             <button
               className="generate-button"
               type="submit"
-              disabled={saving || !selectedModel}
+              disabled={Boolean(saving) || !selectedModel}
             >
-              {saving ? "正在保存…" : "保存模型连接"}
+              {saving === "save" ? "正在保存…" : "保存并使用"}
             </button>
           </form>
         )}
