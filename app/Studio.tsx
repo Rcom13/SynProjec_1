@@ -9,6 +9,15 @@ import {
   type CSSProperties,
 } from "react";
 import { MODEL_PROVIDERS, providerById } from "./model-providers";
+import type { Locale } from "./i18n";
+import {
+  directingBrief,
+  formatPrompt,
+  formatShot,
+  shotDetails,
+  type PromptShot,
+} from "./prompt-output";
+import { readTheme, saveTheme, themes, type Theme } from "./theme";
 
 type User = { displayName: string; email: string; userId: string } | null;
 type Mode = "text" | "single" | "multi";
@@ -25,18 +34,11 @@ type Config = {
   model: string;
   hasApiKey: boolean;
 };
-type Shot = {
-  id: number;
-  time: string;
-  shot: string;
-  prompt: string;
-  camera: string;
-  audio: string;
-};
 type Result = {
   title: string;
   analysis: string;
-  shots: Shot[];
+  shots: PromptShot[];
+  locale: Locale;
   model: string;
   duration: number;
   aspect: string;
@@ -54,13 +56,49 @@ const roles = [
   "道具 / 细节",
 ];
 const example =
-  "一位宇航员在废弃的月球温室里，发现一朵刚刚绽放的花。他轻轻摘下手套，伸手触碰花瓣，窗外的地球缓缓升起。镜头从花朵特写拉远，呈现人物与空旷温室的关系。";
+  "一位宇航员在废弃的月球温室里，发现一朵刚刚绽放的花。他摘下手套，指尖停在花瓣前，迟疑一拍才轻触。花瓣微颤，窗外的地球缓缓升起。用镜头从低位跟拍过渡到花瓣特写，最后缓缓拉远，留出温室的空旷。";
+
+const sampleShots = [
+  {
+    time: "0–3s",
+    title: "低位跟拍",
+    prompt:
+      "宇航员慢步穿过月球温室，靴底擦开薄尘。镜头从靴侧贴地向前，随步伐轻移，在前景白花露出时停住。",
+    ms: 3000,
+  },
+  {
+    time: "3–6s",
+    title: "推进换焦",
+    prompt:
+      "白花在尘土里晃了一下。镜头沿伸出的手缓慢推进，焦点从指尖移至花瓣。宇航员停顿半拍才轻触，花瓣随即向下弯。",
+    ms: 3000,
+  },
+  {
+    time: "6–10s",
+    title: "缓慢拉远",
+    prompt:
+      "宇航员收回手却没有起身。镜头从垂下的手后拉，越过温室的金属肋骨，最后在人物背影与窗外升起的地球同框时停稳。",
+    ms: 4000,
+  },
+] as const;
 
 function Icon({
   name,
   size = 20,
 }: {
-  name: "spark" | "copy" | "image" | "download" | "settings" | "close";
+  name:
+    | "spark"
+    | "copy"
+    | "image"
+    | "download"
+    | "settings"
+    | "close"
+    | "palette"
+    | "play"
+    | "pause"
+    | "film"
+    | "text"
+    | "stack";
   size?: number;
 }) {
   const paths = {
@@ -70,6 +108,13 @@ function Icon({
     download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
     settings: "M4 7h16M4 17h16M8 4v6m8 4v6",
     close: "m6 6 12 12M6 18 18 6",
+    palette:
+      "M12 3a9 9 0 1 0 0 18h1.2a1.7 1.7 0 0 0 1.2-2.9 1.5 1.5 0 0 1 1-2.6H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3ZM7 11h.01M10 7h.01M15 7h.01M17 11h.01",
+    play: "M8 5v14l11-7Z",
+    pause: "M9 5v14m6-14v14",
+    film: "M3 5h18v14H3ZM7 5v14m10-14v14M3 10h4m10 0h4M3 14h4m10 0h4",
+    text: "M4 6h16M4 12h12M4 18h9",
+    stack: "M7 3h14v14m-3-11H3v15h15ZM6 17l3-4 3 3 2-2 4 4",
   };
   return (
     <svg
@@ -140,12 +185,16 @@ export default function Studio({
   user: User;
   developerAccess?: boolean;
 }) {
+  const [theme, setTheme] = useState<Theme>("night");
+  const [sampleIndex, setSampleIndex] = useState(0);
+  const [playingSample, setPlayingSample] = useState(false);
+  const sample = sampleShots[sampleIndex];
   const [mode, setMode] = useState<Mode>("text"),
     [idea, setIdea] = useState("");
   const [duration, setDuration] = useState(10),
     [aspect, setAspect] = useState("16:9"),
     [style, setStyle] = useState("电影写实"),
-    [locale, setLocale] = useState("zh-CN"),
+    [locale, setLocale] = useState<Locale>("zh-CN"),
     [targetModel, setTargetModel] = useState("");
   const [references, setReferences] = useState<Reference[]>([]),
     [imageLoading, setImageLoading] = useState(false),
@@ -168,8 +217,10 @@ export default function Studio({
   const dialog = useRef<HTMLDialogElement>(null),
     files = useRef<HTMLInputElement>(null),
     controller = useRef<AbortController | null>(null),
-    uploadVersion = useRef(0);
+    uploadVersion = useRef(0),
+    ideaField = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
+    setTheme(readTheme());
     try {
       const draft = JSON.parse(
         localStorage.getItem("frame-prompt-draft-v1") || "null",
@@ -194,6 +245,14 @@ export default function Studio({
       uploadVersion.current++;
     };
   }, []);
+  useEffect(() => {
+    if (!playingSample) return;
+    const timer = setTimeout(() => {
+      if (sampleIndex === sampleShots.length - 1) setPlayingSample(false);
+      else setSampleIndex(sampleIndex + 1);
+    }, sample.ms);
+    return () => clearTimeout(timer);
+  }, [playingSample, sampleIndex, sample.ms]);
   useEffect(() => {
     if (restored)
       try {
@@ -237,6 +296,23 @@ export default function Studio({
   function changed() {
     setStale(Boolean(result));
     setError("");
+  }
+  function chooseTheme(next: Theme) {
+    setTheme(next);
+    saveTheme(next);
+  }
+  function toggleSample() {
+    if (playingSample) {
+      setPlayingSample(false);
+      return;
+    }
+    if (sampleIndex === sampleShots.length - 1) setSampleIndex(0);
+    setPlayingSample(true);
+  }
+  function loadExample() {
+    setIdea(example);
+    changed();
+    ideaField.current?.focus();
   }
   function switchMode(next: Mode) {
     uploadVersion.current++;
@@ -363,7 +439,7 @@ export default function Studio({
               note,
             })),
             referenceImage: references.length === 1 ? references[0].data : null,
-            referenceNotes: `输出可直接用于视频模型的动态提示词。画幅 ${aspect}，总时长严格为 ${duration} 秒。${references.map((r, i) => `参考图 ${i + 1}：${r.role}；${r.note || "保留对应视觉特征"}`).join("\n")}`,
+            referenceNotes: directingBrief(aspect, duration),
           }),
         }),
       );
@@ -371,7 +447,7 @@ export default function Studio({
         !Array.isArray(data.shots) ||
         !data.shots.length ||
         data.shots.some(
-          (shot: Shot) =>
+          (shot: PromptShot) =>
             !shot ||
             typeof shot.prompt !== "string" ||
             !shot.prompt.trim() ||
@@ -392,11 +468,10 @@ export default function Studio({
         model: data.generatedBy || config.model,
         duration,
         aspect,
+        locale,
       };
       setResult(next);
-      setPrompt(
-        `Duration: ${duration}s · Aspect ratio: ${aspect}\n\n${next.shots.map((shot) => `${shot.time ? `[${shot.time}] ` : ""}${shot.prompt}`).join("\n\n")}`,
-      );
+      setPrompt(formatPrompt(next.shots, locale, duration, aspect));
       setTab("prompt");
       setStale(false);
       setNotice("提示词已生成，可编辑后复制");
@@ -427,12 +502,9 @@ export default function Studio({
   function download() {
     if (!result) return;
     const url = URL.createObjectURL(
-      new Blob(
-        [
-          `# ${result.title}\n\n${prompt}\n\n## 分镜\n\n${result.shots.map((s) => `### ${s.time} ${s.shot}\n${s.prompt}`).join("\n\n")}`,
-        ],
-        { type: "text/markdown;charset=utf-8" },
-      ),
+      new Blob([`# ${result.title}\n\n${prompt}\n`], {
+        type: "text/markdown;charset=utf-8",
+      }),
     );
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -442,9 +514,9 @@ export default function Studio({
   }
 
   return (
-    <div className="prompt-app">
+    <div className="prompt-app" id="top" data-theme={theme}>
       <header className="app-header">
-        <a className="brand" href="/" aria-label="FRAME 首页">
+        <a className="brand" href="#top" aria-label="FRAME，返回顶部">
           <span className="brand-mark">
             F<span />
           </span>
@@ -452,6 +524,21 @@ export default function Studio({
         </a>
         <nav aria-label="主导航">
           <span className="current-page">提示词工作台</span>
+          <label className="theme-switch">
+            <Icon name="palette" size={17} />
+            <span className="sr-only">网站主题</span>
+            <select
+              aria-label="网站主题"
+              value={theme}
+              onChange={(event) => chooseTheme(event.target.value as Theme)}
+            >
+              {themes.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
           <button className="model-button" onClick={openSettings}>
             <Icon name="settings" size={17} />
             <span>
@@ -462,7 +549,7 @@ export default function Studio({
           </button>
           {user ? (
             <span className="account" title={user.email}>
-              {user.displayName.slice(0, 12)}
+              <span>{user.displayName}</span>
               <a href="/signout-with-chatgpt?return_to=%2F">退出</a>
             </span>
           ) : (
@@ -474,30 +561,72 @@ export default function Studio({
       </header>
       <main className="workbench-main">
         <section className="intro">
-          <div>
-            <p className="eyebrow">
-              <span />
-              IDEAS INTO MOTION
-            </p>
+          <div className="intro-content">
             <h1>
-              好画面，<span>从好提示词开始。</span>
+              让想法<span>拍成画面。</span>
             </h1>
             <p className="intro-copy">
-              写下想法，或者给出参考图。把模糊的灵感，变成可以直接使用的视频提示词。
+              写一段故事，或放进一张参考图。为每个镜头写出动作、运镜和情绪，让视频模型读懂你想拍什么。
             </p>
+            <a className="intro-action" href="#composer">
+              <Icon name="spark" size={17} />
+              开始写提示词
+            </a>
           </div>
-          <div className="intro-note">
-            <Icon name="spark" size={24} />
-            <span>
-              从一句话，到一个镜头。<small>为你的视频创作，写好第一步。</small>
-            </span>
-          </div>
+          <figure className="scene-preview" aria-label="月球温室示例分镜">
+            <div className="scene-stage" data-shot={sampleIndex}>
+              <div className="scene-visual" aria-hidden="true" />
+              <div className="scene-scrim" aria-hidden="true" />
+              <span className="scene-tag">
+                <Icon name="film" size={15} />
+                示例分镜
+              </span>
+              <button
+                type="button"
+                className="scene-play"
+                onClick={toggleSample}
+                aria-label={playingSample ? "暂停示例分镜" : "播放示例分镜"}
+              >
+                <Icon name={playingSample ? "pause" : "play"} size={18} />
+              </button>
+              <div className="scene-heading" key={sample.title}>
+                <small>{sample.time}</small>
+                <strong>{sample.title}</strong>
+              </div>
+            </div>
+            <figcaption>
+              <div
+                className="scene-steps"
+                role="group"
+                aria-label="查看示例镜头"
+              >
+                {sampleShots.map((shot, index) => (
+                  <button
+                    key={shot.time}
+                    type="button"
+                    aria-pressed={sampleIndex === index}
+                    onClick={() => {
+                      setPlayingSample(false);
+                      setSampleIndex(index);
+                    }}
+                  >
+                    {shot.title}
+                  </button>
+                ))}
+              </div>
+              <p
+                className="scene-caption"
+                aria-live={playingSample ? "off" : "polite"}
+              >
+                <span key={sample.prompt}>{sample.prompt}</span>
+              </p>
+            </figcaption>
+          </figure>
         </section>
         <div className="workspace">
-          <form className="composer panel" onSubmit={generate}>
+          <form id="composer" className="composer panel" onSubmit={generate}>
             <div className="panel-heading">
               <h2>创作输入</h2>
-              <span>YOUR STARTING POINT</span>
             </div>
             <fieldset disabled={loading}>
               <legend className="sr-only">提示词创作参数</legend>
@@ -510,6 +639,16 @@ export default function Studio({
                     className={mode === item.id ? "active" : ""}
                     onClick={() => switchMode(item.id)}
                   >
+                    <Icon
+                      name={
+                        item.id === "text"
+                          ? "text"
+                          : item.id === "single"
+                            ? "image"
+                            : "stack"
+                      }
+                      size={17}
+                    />
                     <span>{item.name}</span>
                     <small>{item.detail}</small>
                   </button>
@@ -618,16 +757,14 @@ export default function Studio({
                   <button
                     className="text-button"
                     type="button"
-                    onClick={() => {
-                      setIdea(example);
-                      changed();
-                    }}
+                    onClick={loadExample}
                   >
-                    试试一个灵感
+                    填入示例
                   </button>
                 </div>
                 <textarea
                   id="idea"
+                  ref={ideaField}
                   value={idea}
                   maxLength={800}
                   onChange={(event) => {
@@ -642,7 +779,7 @@ export default function Studio({
                   required
                 />
                 <div className="textarea-footer">
-                  <span>主体、动作、场景、镜头。想到什么，就写什么。</span>
+                  <span>可以写下人物的心情、动作节奏和你希望的运镜。</span>
                   <span>{idea.length} / 800</span>
                 </div>
               </div>
@@ -752,7 +889,7 @@ export default function Studio({
                     aria-label="提示词语言"
                     value={locale}
                     onChange={(event) => {
-                      setLocale(event.target.value);
+                      setLocale(event.target.value as Locale);
                       changed();
                     }}
                   >
@@ -827,21 +964,29 @@ export default function Studio({
           >
             <div className="panel-heading">
               <h2 id="result-heading">提示词输出</h2>
-              <span>
-                {result
-                  ? `${result.duration}s / ${result.aspect}`
-                  : "READY FOR YOUR CANVAS"}
-              </span>
+              {result && (
+                <span>
+                  {result.duration}s / {result.aspect}
+                </span>
+              )}
             </div>
+            {loading && (
+              <div
+                className="generation-progress"
+                role="progressbar"
+                aria-label="正在编排镜头"
+              >
+                <span />
+              </div>
+            )}
             {result ? (
               <>
                 <div className="result-title">
-                  <span className="result-kicker">YOUR NEXT SCENE</span>
                   <h3>{result.title}</h3>
                   <p>
                     {stale
                       ? "参数已修改，请重新生成。当前展示上一次生成的结果。"
-                      : "可以直接使用，也可以在这里继续打磨。"}
+                      : "完整提示词包含每个镜头的动作、运镜与声音细节。"}
                   </p>
                 </div>
                 <div className="result-tabs" role="group" aria-label="结果视图">
@@ -889,15 +1034,25 @@ export default function Studio({
                           <button
                             type="button"
                             aria-label={`复制镜头 ${index + 1}`}
-                            onClick={() => copy(shot.prompt)}
+                            onClick={() =>
+                              copy(formatShot(shot, result.locale))
+                            }
                           >
                             <Icon name="copy" size={16} />
                           </button>
                         </header>
                         <h4>{shot.shot || `镜头 ${index + 1}`}</h4>
                         <p>{shot.prompt}</p>
-                        {shot.camera && <small>镜头 · {shot.camera}</small>}
-                        {shot.audio && <small>声音 · {shot.audio}</small>}
+                        <dl className="shot-details">
+                          {shotDetails(shot, result.locale).map(
+                            ({ label, text }) => (
+                              <div key={label}>
+                                <dt>{label}</dt>
+                                <dd>{text}</dd>
+                              </div>
+                            ),
+                          )}
+                        </dl>
                       </article>
                     ))}
                   </div>
@@ -931,42 +1086,28 @@ export default function Studio({
             ) : (
               <div className="empty-output">
                 <div className="empty-art" aria-hidden="true">
-                  <div className="art-frame">
-                    <span className="art-orbit" />
-                    <Icon name="spark" size={38} />
-                    <span className="art-cursor" />
-                  </div>
-                  <span className="art-label">A SCENE STARTS HERE</span>
+                  <span className="viewfinder-corners" />
+                  <Icon name="film" size={31} />
                 </div>
-                <h3>
-                  {loading
-                    ? "让想法，变得具体。"
-                    : "你的下一个好镜头，\n从这里开始。"}
-                </h3>
+                <h3>{loading ? "正在编排镜头" : "在这里查看你的分镜"}</h3>
                 <p>
                   {loading
-                    ? "正在整理主体、动作与镜头节奏。\n生成完成后，提示词会出现在这里。"
-                    : "填写左侧创作输入，生成可编辑、\n可复制的视频提示词。"}
+                    ? "正在整理画面动作、运镜与声画细节。"
+                    : "生成后可逐镜查看，或复制整段提示词。"}
                 </p>
-                <div className="empty-tags">
-                  <span>清晰的主体</span>
-                  <span>连贯的动作</span>
-                  <span>准确的镜头</span>
-                </div>
               </div>
             )}
             <div className="canvas-note">
-              <span>下一站，你的视频画布。</span>
               <p>
-                复制提示词，粘贴到 RunningHub、ComfyUI
-                等视频工具的提示词节点中。参考图需在目标工具中另行上传。
+                可将提示词复制到 RunningHub、ComfyUI
+                等视频工具。参考图需在目标工具中另行上传。
               </p>
             </div>
           </section>
         </div>
         <footer className="app-footer">
-          <span>FRAME · 为想法找到更好的表达</span>
-          <span>文字 / 参考图输入 · 1–30 秒视频规划</span>
+          <span>FRAME PROMPT STUDIO</span>
+          <span>1–30 秒视频提示词</span>
         </footer>
       </main>
       {notice && (
