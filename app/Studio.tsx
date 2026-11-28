@@ -15,10 +15,13 @@ import {
 } from "./model-providers";
 import type { Locale } from "./i18n";
 import ImageWorkbench from "./ImageWorkbench";
+import SceneInput from "./SceneInput";
+import { removeImageReferences, sceneParagraphs } from "./scene-references";
 import {
   CAMERA_STYLES,
   VIDEO_MODEL_NAMES,
   cameraStyleById,
+  maxShots,
   type CameraStyleId,
 } from "./camera-language";
 import {
@@ -33,6 +36,7 @@ type User = { displayName: string; email: string; userId: string } | null;
 type Mode = "text" | "single" | "multi";
 type Reference = {
   id: string;
+  number: number;
   data: string;
   name: string;
   role: string;
@@ -127,7 +131,7 @@ function Icon({
   );
 }
 
-async function prepareImage(file: File): Promise<Reference> {
+async function prepareImage(file: File): Promise<Omit<Reference, "number">> {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
     throw new Error("请使用 JPG、PNG 或 WebP 图片。");
   if (file.size > 10 * 1024 * 1024)
@@ -284,6 +288,7 @@ export default function Studio({
     files = useRef<HTMLInputElement>(null),
     controller = useRef<AbortController | null>(null),
     uploadVersion = useRef(0),
+    nextReferenceNumber = useRef(1),
     ideaField = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setTheme(readTheme());
@@ -293,6 +298,12 @@ export default function Studio({
       );
       if (draft && typeof draft.idea === "string") {
         setIdea(draft.idea.slice(0, 800));
+        if (
+          sceneParagraphs(draft.idea.slice(0, 800)).some(
+            (scene) => scene.numbers.length,
+          )
+        )
+          setMode("multi");
         if (
           Number.isInteger(draft.duration) &&
           draft.duration >= 1 &&
@@ -420,15 +431,23 @@ export default function Studio({
     saveTheme(next);
   }
   function loadExample() {
-    setIdea(example);
+    const [subject, location] = references;
+    setIdea(
+      mode === "multi" && subject && location
+        ? `让 @图片${subject.number} 的人物走入 @图片${location.number} 的场景。摄影机从门边侧后方固定拍摄，人物停下，回头看向入口。`
+        : example,
+    );
     changed();
     ideaField.current?.focus();
   }
   function switchMode(next: Mode) {
+    if (next === mode) return;
     uploadVersion.current++;
     setImageLoading(false);
     setMode(next);
     setReferences([]);
+    if (mode === "multi")
+      setIdea(idea.split("\n").map(removeImageReferences).join("\n"));
     changed();
   }
   function updateReference(id: string, patch: Partial<Reference>) {
@@ -452,7 +471,17 @@ export default function Studio({
     try {
       const next = await Promise.all(selected.map(prepareImage));
       if (version === uploadVersion.current) {
-        setReferences((previous) => [...previous, ...next]);
+        const reserved = new Set(
+          sceneParagraphs(ideaField.current?.value ?? idea).flatMap(
+            (scene) => scene.numbers,
+          ),
+        );
+        const numbered = next.map((item) => {
+          while (reserved.has(nextReferenceNumber.current))
+            nextReferenceNumber.current++;
+          return { ...item, number: nextReferenceNumber.current++ };
+        });
+        setReferences((previous) => [...previous, ...numbered]);
         changed();
       }
     } catch (cause) {
@@ -549,6 +578,22 @@ export default function Studio({
       setError("多图模式需要 2–6 张参考图。");
       return;
     }
+    const paragraphs = mode === "multi" ? sceneParagraphs(idea) : [];
+    const cited = new Set(paragraphs.flatMap((scene) => scene.numbers));
+    const missing = [...cited].find(
+      (number) => !references.some((reference) => reference.number === number),
+    );
+    if (missing !== undefined) {
+      setError(`图片 ${missing} 已移除或未上传。请在输入栏重新选择该引用。`);
+      ideaField.current?.focus();
+      return;
+    }
+    if (cited.size && paragraphs.length > maxShots(duration)) {
+      setError(
+        `当前时长最多安排 ${maxShots(duration)} 镜。请延长时长，或把同一镜的文字放在一段。`,
+      );
+      return;
+    }
     if (!user) {
       setError("请先登录，再生成提示词。文字草稿会保留在此浏览器。");
       return;
@@ -559,7 +604,10 @@ export default function Studio({
     }
     const abort = new AbortController();
     controller.current = abort;
-    const timer = setTimeout(() => abort.abort("timeout"), 130000);
+    const timer = setTimeout(
+      () => abort.abort("timeout"),
+      cited.size ? 180_000 : 130_000,
+    );
     setLoading(true);
     try {
       const data = await readReply(
@@ -578,13 +626,25 @@ export default function Studio({
             platform: `RunningHub / 通用视频画布 · ${aspect}`,
             videoModel: targetModel.trim() || "通用视频模型",
             lockCharacters: true,
-            referenceImages: references.map(({ data, name, role, note }) => ({
-              data,
-              name,
-              role,
-              note,
-            })),
-            referenceImage: references.length === 1 ? references[0].data : null,
+            ...(mode === "multi"
+              ? {
+                  referenceScope: "scenes",
+                  referenceImages: references
+                    .filter(({ number }) => cited.has(number))
+                    .map(({ data, number }) => ({ data, number })),
+                }
+              : {
+                  referenceImages: references.map(
+                    ({ data, name, role, note }) => ({
+                      data,
+                      name,
+                      role,
+                      note,
+                    }),
+                  ),
+                  referenceImage:
+                    references.length === 1 ? references[0].data : null,
+                }),
           }),
         }),
       );
@@ -815,17 +875,17 @@ export default function Studio({
                     disabled={imageLoading}
                   />
                   <div className="reference-grid">
-                    {references.map((item, index) => (
+                    {references.map((item) => (
                       <article key={item.id} className="reference-card">
                         <div className="reference-thumbnail">
                           <img
                             src={item.data}
-                            alt={`参考图 ${index + 1}：${item.name}`}
+                            alt={`图片${item.number}：${item.name}`}
                           />
-                          <span>REF {String(index + 1).padStart(2, "0")}</span>
+                          <span>图片{item.number}</span>
                           <button
                             type="button"
-                            aria-label={`移除参考图 ${index + 1}`}
+                            aria-label={`移除参考图 ${item.number}`}
                             onClick={() => {
                               setReferences((current) =>
                                 current.filter((r) => r.id !== item.id),
@@ -836,30 +896,38 @@ export default function Studio({
                             <Icon name="close" size={14} />
                           </button>
                         </div>
-                        <select
-                          aria-label={`参考图 ${index + 1} 的职责`}
-                          value={item.role}
-                          onChange={(event) =>
-                            updateReference(item.id, {
-                              role: event.target.value,
-                            })
-                          }
-                        >
-                          {roles.map((role) => (
-                            <option key={role}>{role}</option>
-                          ))}
-                        </select>
-                        <input
-                          aria-label={`参考图 ${index + 1} 的补充说明`}
-                          placeholder="想保留哪些特征？"
-                          maxLength={120}
-                          value={item.note}
-                          onChange={(event) =>
-                            updateReference(item.id, {
-                              note: event.target.value,
-                            })
-                          }
-                        />
+                        {mode === "single" ? (
+                          <>
+                            <select
+                              aria-label={`参考图 ${item.number} 的职责`}
+                              value={item.role}
+                              onChange={(event) =>
+                                updateReference(item.id, {
+                                  role: event.target.value,
+                                })
+                              }
+                            >
+                              {roles.map((role) => (
+                                <option key={role}>{role}</option>
+                              ))}
+                            </select>
+                            <input
+                              aria-label={`参考图 ${item.number} 的补充说明`}
+                              placeholder="想保留哪些特征？"
+                              maxLength={120}
+                              value={item.note}
+                              onChange={(event) =>
+                                updateReference(item.id, {
+                                  note: event.target.value,
+                                })
+                              }
+                            />
+                          </>
+                        ) : (
+                          <p className="reference-file-name" title={item.name}>
+                            {item.name}
+                          </p>
+                        )}
                       </article>
                     ))}
                     {references.length < (mode === "single" ? 1 : 6) && (
@@ -876,13 +944,15 @@ export default function Studio({
                         <small>
                           {mode === "single"
                             ? "延续主体、场景或风格"
-                            : "至少 2 张，逐张指定参考职责"}
+                            : "上传 2–6 张，在输入栏中点名"}
                         </small>
                       </button>
                     )}
                   </div>
                   <p className="field-hint">
-                    参考图用于理解视觉信息，生成结果仍然是文字。请使用支持图像理解的语言模型。
+                    {mode === "multi"
+                      ? "请使用支持图像理解的语言模型。"
+                      : "参考图用于理解视觉信息，生成结果仍然是文字。请使用支持图像理解的语言模型。"}
                   </p>
                 </div>
               )}
@@ -901,24 +971,31 @@ export default function Studio({
                     填入示例
                   </button>
                 </div>
-                <textarea
-                  id="idea"
-                  ref={ideaField}
+                <SceneInput
+                  field={ideaField}
                   value={idea}
-                  maxLength={800}
-                  onChange={(event) => {
-                    setIdea(event.target.value);
+                  images={references}
+                  enabled={mode === "multi"}
+                  onChange={(value) => {
+                    setIdea(value);
                     changed();
                   }}
                   placeholder={
                     mode === "text"
                       ? "比如：雨夜的东京街头，一只橘猫追着自己的影子跑过便利店。镜头低角度跟随，霓虹灯倒映在积水里……"
-                      : "描述主体要做什么、镜头如何运动，以及希望保留或改变的内容……"
+                      : mode === "multi"
+                        ? "一镜一段。比如：特写 @图片1 的雨伞，镜头沿伞沿缓慢横移。"
+                        : "描述主体要做什么、镜头如何运动，以及希望保留或改变的内容……"
                   }
-                  required
                 />
                 <div className="textarea-footer">
-                  <span>可以写下人物的心情、动作节奏和你希望的运镜。</span>
+                  <span
+                    id={mode === "multi" ? "scene-reference-hint" : undefined}
+                  >
+                    {mode === "multi"
+                      ? "输入 @ 选图。每段只用本段点名的参考图。"
+                      : "可以写下人物的心情、动作节奏和你希望的运镜。"}
+                  </span>
                   <span>{idea.length} / 800</span>
                 </div>
               </div>
@@ -1057,7 +1134,10 @@ export default function Studio({
                   </select>
                 </label>
               </div>
-              <p className="field-hint camera-style-hint" id="camera-style-hint">
+              <p
+                className="field-hint camera-style-hint"
+                id="camera-style-hint"
+              >
                 镜头风格 · {cameraStyleById(cameraStyle)?.detail}
               </p>
               <details className="advanced">

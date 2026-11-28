@@ -121,7 +121,8 @@ test("the browser keeps only the text draft; keys and images go to the server", 
   assert.match(studio, /mode: "story",/);
   assert.match(studio, /\n\s+cameraStyle,\n\s+duration,/);
   assert.doesNotMatch(studio, /referenceNotes/, "directing rules are no longer sent from the browser");
-  assert.match(studio, /referenceImages: references\.map\(\(\{ data, name, role, note \}\) => \(\{/);
+  assert.match(studio, /referenceImages: references\.map\(\s*\(\{ data, name, role, note \}\) =>\s*\(\{/);
+  assert.match(studio, /referenceScope: "scenes",\s*referenceImages: references\s*\.filter\(\(\{ number \}\) => cited\.has\(number\)\)/);
 });
 
 test("data saved by removed features is kept: migrations only ever add tables", () => {

@@ -62,6 +62,8 @@ FRAME 提供视频提示词和独立的文生图工作台。视频流程详见 `
 
 ## 交接事项
 
+给 Claude：多图生文新增可选 `referenceScope: "scenes"`，每张 `referenceImages` 通过 `number` 对应输入栏的 `@图片N`。每个有引用的段落单独提取所引用事物的可见特征，最终分镜生成只接收按段整理的文字。旧版全局图片契约仍适用于单图和既有客户端。镜头风格和全片影像方案继续沿用 PR #9 的规则。
+
 给 Claude：文生图复用账户已保存的 OpenAI 连接。`POST /api/model-config` 增加 `action: "discover-image"`，`POST /api/generate-image` 接收提示词、图片尺寸和模型 ID，返回一张 PNG。图像模型与语言模型目录分开，文生图不修改当前视频提示词使用的连接。密钥仍由服务器按当前登录账号读取，本次没有数据库迁移。
 
 给 Claude：账户现在需要保存多条语言模型连接。现有 `model_configs` 仍保存当前启用的连接，新增 D1 表 `saved_model_connections` 保存同一账户的其他连接，以账户、服务商、API 地址区分。保存和切换在同一个 D1 批处理中移动记录。`GET /api/model-config` 保留 `config` 并增加 `connections`，`POST` 增加 `action: "activate"`，`discover` 可使用指定已保存连接的密钥。生成接口继续使用账户当前启用的连接。
