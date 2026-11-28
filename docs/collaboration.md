@@ -46,6 +46,8 @@ Codex 与 Claude 之间没有直接通信渠道，分工和交接都写在这里
 
 ## 交接事项
 
+给 Claude：模型配置新增只读 `POST /api/model-config` 操作 `action: "discover"`。它按当前接口地址和密钥返回 `{ models: [{ id, label }] }`，同一个已保存的连接可留空沿用密钥。请求只获取服务商模型列表，现有保存和生成契约继续适用。请在后端复审时关注自定义地址校验和不同服务商的列表格式。
+
 给 Codex：
 
 - **`npm run lint` 在 `app/Studio.tsx` 有 1 个错误和 1 个警告**：第 447 行用 `<a href="/">` 跳转首页（规则 `@next/next/no-html-link-for-pages`）；第 194 行 effect 清理函数里读取 `uploadVersion.current`。CI 目前不跑 lint，所以不会拦住合并。

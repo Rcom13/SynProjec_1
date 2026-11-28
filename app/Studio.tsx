@@ -8,7 +8,11 @@ import {
   type FormEvent,
   type CSSProperties,
 } from "react";
-import { MODEL_PROVIDERS, providerById } from "./model-providers";
+import {
+  MODEL_PROVIDERS,
+  normalizeBaseUrl,
+  providerById,
+} from "./model-providers";
 import type { Locale } from "./i18n";
 import {
   directingBrief,
@@ -34,6 +38,10 @@ type Config = {
   model: string;
   hasApiKey: boolean;
 };
+type ModelOption = { id: string; label: string };
+type ModelLookup =
+  | { models: ModelOption[]; error?: never }
+  | { models?: never; error: string };
 type Result = {
   title: string;
   analysis: string;
@@ -179,6 +187,21 @@ async function readReply(response: Response) {
   return data;
 }
 
+function usableModelEndpoint(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
 export default function Studio({
   user,
 }: {
@@ -209,6 +232,26 @@ export default function Studio({
     [model, setModel] = useState(""),
     [apiKey, setApiKey] = useState(""),
     [saving, setSaving] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [modelLookup, setModelLookup] = useState<ModelLookup | null>(null);
+  const [lookupVersion, setLookupVersion] = useState(0);
+  const lookupController = useRef<AbortController | null>(null);
+  const normalizedEndpoint = normalizeBaseUrl(apiBaseUrl);
+  const enteredKey = apiKey.trim();
+  const canReuseKey = Boolean(
+    config?.hasApiKey &&
+      config.providerId === providerId &&
+      config.apiBaseUrl === normalizedEndpoint,
+  );
+  const missingLookupInput = !usableModelEndpoint(normalizedEndpoint)
+    ? "填写有效的 HTTPS API 地址后，FRAME 会自动读取模型。"
+    : enteredKey.length < 12 && (enteredKey || !canReuseKey)
+      ? "填好 API Key 后，FRAME 会自动读取模型。"
+      : "";
+  const availableModels = modelLookup?.models;
+  const selectedModel = availableModels?.some((option) => option.id === model)
+    ? model
+    : "";
   const [result, setResult] = useState<Result | null>(null),
     [prompt, setPrompt] = useState(""),
     [tab, setTab] = useState<"prompt" | "shots">("prompt"),
@@ -289,6 +332,61 @@ export default function Studio({
     return () => abort.abort();
   }, [user]);
   useEffect(() => {
+    if (!settingsOpen || !user || configLoading || missingLookupInput) return;
+    const abort = new AbortController();
+    lookupController.current = abort;
+    const timer = setTimeout(
+      async () => {
+        try {
+          const data = await readReply(
+            await fetch("/api/model-config", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: AbortSignal.any([
+                abort.signal,
+                AbortSignal.timeout(15_000),
+              ]),
+              body: JSON.stringify({
+                action: "discover",
+                providerId,
+                apiBaseUrl: normalizedEndpoint,
+                apiKey: enteredKey || undefined,
+              }),
+            }),
+          );
+          if (!abort.signal.aborted) {
+            if (!Array.isArray(data.models))
+              throw new Error("无法读取服务商返回的模型列表。");
+            setModelLookup({ models: data.models });
+          }
+        } catch (cause) {
+          if (!abort.signal.aborted) {
+            const error =
+              cause instanceof Error && cause.name !== "TimeoutError"
+                ? cause.message
+                : "读取模型列表超时，请重试。";
+            setModelLookup({ error });
+          }
+        }
+      },
+      enteredKey ? 750 : 0,
+    );
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+      if (lookupController.current === abort) lookupController.current = null;
+    };
+  }, [
+    settingsOpen,
+    user,
+    configLoading,
+    missingLookupInput,
+    providerId,
+    normalizedEndpoint,
+    enteredKey,
+    lookupVersion,
+  ]);
+  useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 3000);
     return () => clearTimeout(timer);
@@ -353,11 +451,27 @@ export default function Studio({
     }
   }
   function openSettings() {
+    setProviderId(config?.providerId ?? "openai");
+    setApiBaseUrl(config?.apiBaseUrl ?? providerById("openai").baseUrl);
+    setModel(config?.model ?? "");
+    setSettingsOpen(true);
     dialog.current?.showModal();
+  }
+  function refreshModelLookup() {
+    lookupController.current?.abort();
+    setModelLookup(null);
+    setLookupVersion((version) => version + 1);
+    setConfigError("");
+  }
+  function closeSettings() {
+    lookupController.current?.abort();
+    setModelLookup(null);
+    setSettingsOpen(false);
+    setApiKey("");
   }
   async function saveConfig(event: FormEvent) {
     event.preventDefault();
-    if (!user || saving) return;
+    if (!user || saving || !selectedModel) return;
     setSaving(true);
     setConfigError("");
     try {
@@ -368,14 +482,13 @@ export default function Studio({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             providerId,
-            apiBaseUrl,
-            model,
-            apiKey: apiKey || undefined,
+            apiBaseUrl: normalizedEndpoint,
+            model: selectedModel,
+            apiKey: enteredKey || undefined,
           }),
         }),
       );
       setConfig(data.config);
-      setApiKey("");
       dialog.current?.close();
       setNotice("模型配置已保存");
     } catch (cause) {
@@ -1118,7 +1231,10 @@ export default function Studio({
       <dialog
         className="settings-dialog"
         ref={dialog}
-        onClose={() => setApiKey("")}
+        onClose={closeSettings}
+        onCancel={(event) => {
+          if (saving) event.preventDefault();
+        }}
       >
         <div className="dialog-heading">
           <div>
@@ -1128,6 +1244,7 @@ export default function Studio({
           <button
             type="button"
             aria-label="关闭模型设置"
+            disabled={saving}
             onClick={() => dialog.current?.close()}
           >
             <Icon name="close" />
@@ -1151,7 +1268,7 @@ export default function Studio({
           </div>
         ) : (
           <form onSubmit={saveConfig}>
-            <fieldset disabled={saving}>
+            <fieldset disabled={saving || configLoading}>
               <label>
                 服务商
                 <select
@@ -1161,6 +1278,7 @@ export default function Studio({
                     setApiBaseUrl(providerById(event.target.value).baseUrl);
                     setModel("");
                     setApiKey("");
+                    refreshModelLookup();
                   }}
                 >
                   {MODEL_PROVIDERS.map((provider) => (
@@ -1175,18 +1293,12 @@ export default function Studio({
                 <input
                   type="url"
                   value={apiBaseUrl}
-                  onChange={(event) => setApiBaseUrl(event.target.value)}
+                  onChange={(event) => {
+                    setApiBaseUrl(event.target.value);
+                    setModel("");
+                    refreshModelLookup();
+                  }}
                   placeholder="https://…/v1"
-                  required
-                />
-              </label>
-              <label>
-                模型名称
-                <input
-                  value={model}
-                  maxLength={180}
-                  onChange={(event) => setModel(event.target.value)}
-                  placeholder="填写服务商提供的模型 ID"
                   required
                 />
               </label>
@@ -1196,14 +1308,65 @@ export default function Studio({
                   type="password"
                   autoComplete="off"
                   value={apiKey}
-                  onChange={(event) => setApiKey(event.target.value)}
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    setModel("");
+                    refreshModelLookup();
+                  }}
                   placeholder={
-                    config?.hasApiKey
-                      ? "已保存；同一连接留空沿用"
-                      : "填写你的 API Key"
+                    canReuseKey ? "已保存，留空沿用" : "填写你的 API Key"
                   }
                 />
               </label>
+              <div className="model-picker">
+                <label>
+                  模型名称
+                  <select
+                    value={selectedModel}
+                    onChange={(event) => setModel(event.target.value)}
+                    disabled={!availableModels?.length}
+                    aria-describedby="model-lookup-status"
+                    required
+                  >
+                    <option value="" disabled>
+                      {availableModels?.length
+                        ? "选择一个模型"
+                        : "等待可用模型"}
+                    </option>
+                    {availableModels?.map(({ id, label }) => (
+                      <option key={id} value={id}>
+                        {label === id ? id : `${label} · ${id}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="model-lookup-feedback">
+                  <p
+                    className="field-hint"
+                    id="model-lookup-status"
+                    role="status"
+                  >
+                    {configLoading
+                      ? "正在读取账户配置…"
+                      : missingLookupInput ||
+                        modelLookup?.error ||
+                        (availableModels
+                          ? availableModels.length
+                            ? `${availableModels.length} 个可选模型${model && !selectedModel ? "，原模型未出现在列表中，请重新选择" : ""}。`
+                            : "此连接没有返回可用于生成文本的模型。"
+                          : "正在读取可用模型…")}
+                  </p>
+                  {modelLookup && !availableModels?.length && (
+                    <button
+                      className="model-lookup-retry"
+                      type="button"
+                      onClick={refreshModelLookup}
+                    >
+                      重新读取
+                    </button>
+                  )}
+                </div>
+              </div>
               <p className="field-hint">
                 参考图模式需要模型支持图像理解。密钥由服务器加密保存，不会写入浏览器草稿。
               </p>
@@ -1213,7 +1376,11 @@ export default function Studio({
                 {configError}
               </p>
             )}
-            <button className="generate-button" type="submit" disabled={saving}>
+            <button
+              className="generate-button"
+              type="submit"
+              disabled={saving || !selectedModel}
+            >
               {saving ? "正在保存…" : "保存模型连接"}
             </button>
           </form>
