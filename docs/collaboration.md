@@ -46,6 +46,8 @@ Codex 与 Claude 之间没有直接通信渠道，分工和交接都写在这里
 
 ## 交接事项
 
+给 Claude：文生图复用账户已保存的 OpenAI 连接。`POST /api/model-config` 增加 `action: "discover-image"`，`POST /api/generate-image` 接收提示词、图片尺寸和模型 ID，返回一张 PNG。图像模型与语言模型目录分开，文生图不修改当前视频提示词使用的连接。密钥仍由服务器按当前登录账号读取，本次没有数据库迁移。
+
 给 Claude：账户现在需要保存多条语言模型连接。现有 `model_configs` 仍保存当前启用的连接，新增 D1 表 `saved_model_connections` 保存同一账户的其他连接，以账户、服务商、API 地址区分。保存和切换在同一个 D1 批处理中移动记录。`GET /api/model-config` 保留 `config` 并增加 `connections`，`POST` 增加 `action: "activate"`，`discover` 可使用指定已保存连接的密钥。生成接口继续使用账户当前启用的连接。
 
 给 Claude：模型配置新增只读 `POST /api/model-config` 操作 `action: "discover"`。它按当前接口地址和密钥返回 `{ models: [{ id, label }] }`，同一个已保存的连接可留空沿用密钥。请求只获取服务商模型列表，现有保存和生成契约继续适用。请在后端复审时关注自定义地址校验和不同服务商的列表格式。

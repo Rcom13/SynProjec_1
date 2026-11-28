@@ -1,4 +1,4 @@
-// Runs the real /api/model-config and /api/generate handlers against the real migrations.
+// Runs the model configuration and generation handlers against the real migrations.
 // Only three things are simulated: the platform's sign-in headers, the D1 engine (Node's
 // SQLite), and the model provider on the other end of fetch().
 import assert from "node:assert/strict";
@@ -11,6 +11,7 @@ process.env.FRAME_KEY_ENCRYPTION_SECRET = randomBytes(32).toString("base64");
 
 const modelConfig = await import("../app/api/model-config/route.ts");
 const generate = await import("../app/api/generate/route.ts");
+const generateImage = await import("../app/api/generate-image/route.ts");
 
 const SITE = "https://frame.example.com";
 const API_KEY = "sk-test-0123456789abcdef";
@@ -156,6 +157,53 @@ test("saved providers keep their own model and key when switching, scoped to the
   assert.equal((await updated.json()).config.model, "gpt-4o-mini");
   assert.equal((await configPost({ providerId: "custom", apiBaseUrl: "https://another.example.com/v1", action: "activate" })).status, 404);
   assert.deepEqual((await (await modelConfig.GET()).json()).connections.map(({ model }) => model), ["gpt-4o-mini", "qwen/qwen-vl-max"]);
+});
+
+test("image discovery and generation reuse a saved OpenAI key without switching the text provider", async t => {
+  const connection = { providerId: "openai", apiBaseUrl: "https://api.openai.com/v1" };
+  const imageKey = "sk-test-image-fixture-key";
+  const imageModel = "gpt-image-2.6-flare";
+  const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=", "base64");
+  assert.equal((await saveConfig({ ...connection, model: "gpt-6-sol", apiKey: imageKey })).status, 200);
+  assert.equal((await saveConfig()).status, 200);
+
+  let badImage = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${imageKey}`);
+    assert.equal(init.redirect, "manual");
+    if (String(url).endsWith("/models")) return Response.json({ data: [{ id: imageModel }, { id: "gpt-6-sol" }] });
+    assert.equal(String(url), "https://api.openai.com/v1/images/generations");
+    assert.deepEqual(JSON.parse(init.body), { model: imageModel, prompt: "雨后唱片店", size: "1536x1024", n: 1, quality: "medium", output_format: "png" });
+    return Response.json({ data: [{ b64_json: badImage ? "not-an-image" : imageBytes.toString("base64") }] });
+  });
+
+  const discover = (action) => modelConfig.POST(post("/api/model-config", { ...connection, action }));
+  assert.deepEqual((await (await discover("discover-image")).json()).models.map(item => item.id), [imageModel]);
+  assert.deepEqual((await (await discover("discover")).json()).models.map(item => item.id), ["gpt-6-sol"]);
+  const runImage = () => generateImage.POST(post("/api/generate-image", { ...connection, prompt: " 雨后唱片店 ", model: imageModel, size: "1536x1024" }));
+  const result = await runImage();
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("content-type"), "image/png");
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), imageBytes);
+  assert.equal((await (await modelConfig.GET()).json()).config.providerId, "openrouter");
+
+  badImage = true;
+  assert.equal((await runImage()).status, 502);
+});
+
+test("image generation validates account ownership, origin, and model inputs before calling a provider", async t => {
+  const calls = mockProvider(t);
+  const input = { providerId: "openai", apiBaseUrl: "https://api.openai.com/v1", prompt: "蓝色雨伞", model: "gpt-image-2.6-flare", size: "1024x1024" };
+  const runImage = (body = input, headers) => generateImage.POST(post("/api/generate-image", body, headers));
+  assert.equal((await runImage()).status, 400, "no stored OpenAI key for this account");
+  assert.equal((await runImage(input, { origin: "https://another.example.com" })).status, 403);
+  assert.equal((await runImage({ ...input, size: "4k" })).status, 400);
+  assert.equal((await runImage({ ...input, model: "gpt-6-sol" })).status, 400);
+  assert.equal((await runImage({ ...input, apiBaseUrl: "https://gateway.example.com/v1" })).status, 400);
+  signOut();
+  assert.equal((await runImage()).status, 401);
+  assert.equal(calls.length, 0);
 });
 
 test("model configuration rejects unsafe or mismatched endpoints", async () => {

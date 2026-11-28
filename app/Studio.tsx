@@ -14,6 +14,7 @@ import {
   providerById,
 } from "./model-providers";
 import type { Locale } from "./i18n";
+import ImageWorkbench from "./ImageWorkbench";
 import {
   directingBrief,
   formatPrompt,
@@ -73,30 +74,6 @@ const roles = [
 const example =
   "一位宇航员在废弃的月球温室里，发现一朵刚刚绽放的花。他摘下手套，指尖停在花瓣前，迟疑一拍才轻触。花瓣微颤，窗外的地球缓缓升起。用镜头从低位跟拍过渡到花瓣特写，最后缓缓拉远，留出温室的空旷。";
 
-const sampleShots = [
-  {
-    time: "0–3s",
-    title: "低位跟拍",
-    prompt:
-      "宇航员慢步穿过月球温室，靴底擦开薄尘。镜头从靴侧贴地向前，随步伐轻移，在前景白花露出时停住。",
-    ms: 3000,
-  },
-  {
-    time: "3–6s",
-    title: "推进换焦",
-    prompt:
-      "白花在尘土里晃了一下。镜头沿伸出的手缓慢推进，焦点从指尖移至花瓣。宇航员停顿半拍才轻触，花瓣随即向下弯。",
-    ms: 3000,
-  },
-  {
-    time: "6–10s",
-    title: "缓慢拉远",
-    prompt:
-      "宇航员收回手却没有起身。镜头从垂下的手后拉，越过温室的金属肋骨，最后在人物背影与窗外升起的地球同框时停稳。",
-    ms: 4000,
-  },
-] as const;
-
 function Icon({
   name,
   size = 20,
@@ -109,8 +86,6 @@ function Icon({
     | "settings"
     | "close"
     | "palette"
-    | "play"
-    | "pause"
     | "film"
     | "text"
     | "stack";
@@ -125,8 +100,6 @@ function Icon({
     close: "m6 6 12 12M6 18 18 6",
     palette:
       "M12 3a9 9 0 1 0 0 18h1.2a1.7 1.7 0 0 0 1.2-2.9 1.5 1.5 0 0 1 1-2.6H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3ZM7 11h.01M10 7h.01M15 7h.01M17 11h.01",
-    play: "M8 5v14l11-7Z",
-    pause: "M9 5v14m6-14v14",
     film: "M3 5h18v14H3ZM7 5v14m10-14v14M3 10h4m10 0h4M3 14h4m10 0h4",
     text: "M4 6h16M4 12h12M4 18h9",
     stack: "M7 3h14v14m-3-11H3v15h15ZM6 17l3-4 3 3 2-2 4 4",
@@ -241,9 +214,7 @@ export default function Studio({
   developerAccess?: boolean;
 }) {
   const [theme, setTheme] = useState<Theme>("night");
-  const [sampleIndex, setSampleIndex] = useState(0);
-  const [playingSample, setPlayingSample] = useState(false);
-  const sample = sampleShots[sampleIndex];
+  const [workbench, setWorkbench] = useState<"video" | "image">("video");
   const [mode, setMode] = useState<Mode>("text"),
     [idea, setIdea] = useState("");
   const [duration, setDuration] = useState(10),
@@ -333,14 +304,6 @@ export default function Studio({
       uploadVersion.current++;
     };
   }, []);
-  useEffect(() => {
-    if (!playingSample) return;
-    const timer = setTimeout(() => {
-      if (sampleIndex === sampleShots.length - 1) setPlayingSample(false);
-      else setSampleIndex(sampleIndex + 1);
-    }, sample.ms);
-    return () => clearTimeout(timer);
-  }, [playingSample, sampleIndex, sample.ms]);
   useEffect(() => {
     if (restored)
       try {
@@ -446,14 +409,6 @@ export default function Studio({
   function chooseTheme(next: Theme) {
     setTheme(next);
     saveTheme(next);
-  }
-  function toggleSample() {
-    if (playingSample) {
-      setPlayingSample(false);
-      return;
-    }
-    if (sampleIndex === sampleShots.length - 1) setSampleIndex(0);
-    setPlayingSample(true);
   }
   function loadExample() {
     setIdea(example);
@@ -704,7 +659,9 @@ export default function Studio({
           FRAME<span className="brand-caption">PROMPT STUDIO</span>
         </a>
         <nav aria-label="主导航">
-          <span className="current-page">提示词工作台</span>
+          <span className="current-page">
+            {workbench === "image" ? "文生图工作台" : "提示词工作台"}
+          </span>
           <label className="theme-switch">
             <Icon name="palette" size={17} />
             <span className="sr-only">网站主题</span>
@@ -745,70 +702,54 @@ export default function Studio({
         </nav>
       </header>
       <main className="workbench-main">
+        <div className="workbench-switch" role="group" aria-label="创作模块">
+          <button
+            type="button"
+            aria-pressed={workbench === "video"}
+            aria-controls="video-workbench"
+            onClick={() => setWorkbench("video")}
+          >
+            <Icon name="film" size={16} />
+            视频提示词
+          </button>
+          <button
+            type="button"
+            aria-pressed={workbench === "image"}
+            aria-controls="image-workbench"
+            onClick={() => setWorkbench("image")}
+          >
+            <Icon name="image" size={16} />
+            文生图
+          </button>
+        </div>
         <section className="intro">
           <div className="intro-content">
-            <h1>
-              让想法<span>拍成画面。</span>
-            </h1>
-            <p className="intro-copy">
-              写一段故事，或放进一张参考图。为每个镜头写出动作、运镜和情绪，让视频模型读懂你想拍什么。
-            </p>
-            <a className="intro-action" href="#composer">
-              <Icon name="spark" size={17} />
-              开始写提示词
-            </a>
+            {workbench === "video" ? (
+              <>
+                <h1>
+                  让想法<span>拍成画面。</span>
+                </h1>
+                <p className="intro-copy">
+                  写一段故事，或放进一张参考图。为每个镜头写出动作、运镜和情绪。
+                </p>
+              </>
+            ) : (
+              <>
+                <h1>
+                  把文字<span>变成图像。</span>
+                </h1>
+                <p className="intro-copy">
+                  描述主体、构图和光线，生成一张可直接下载的图片。
+                </p>
+              </>
+            )}
           </div>
-          <figure className="scene-preview" aria-label="月球温室示例分镜">
-            <div className="scene-stage" data-shot={sampleIndex}>
-              <div className="scene-visual" aria-hidden="true" />
-              <div className="scene-scrim" aria-hidden="true" />
-              <span className="scene-tag">
-                <Icon name="film" size={15} />
-                示例分镜
-              </span>
-              <button
-                type="button"
-                className="scene-play"
-                onClick={toggleSample}
-                aria-label={playingSample ? "暂停示例分镜" : "播放示例分镜"}
-              >
-                <Icon name={playingSample ? "pause" : "play"} size={18} />
-              </button>
-              <div className="scene-heading" key={sample.title}>
-                <small>{sample.time}</small>
-                <strong>{sample.title}</strong>
-              </div>
-            </div>
-            <figcaption>
-              <div
-                className="scene-steps"
-                role="group"
-                aria-label="查看示例镜头"
-              >
-                {sampleShots.map((shot, index) => (
-                  <button
-                    key={shot.time}
-                    type="button"
-                    aria-pressed={sampleIndex === index}
-                    onClick={() => {
-                      setPlayingSample(false);
-                      setSampleIndex(index);
-                    }}
-                  >
-                    {shot.title}
-                  </button>
-                ))}
-              </div>
-              <p
-                className="scene-caption"
-                aria-live={playingSample ? "off" : "polite"}
-              >
-                <span key={sample.prompt}>{sample.prompt}</span>
-              </p>
-            </figcaption>
-          </figure>
         </section>
-        <div className="workspace">
+        <div
+          className="workspace"
+          id="video-workbench"
+          hidden={workbench !== "video"}
+        >
           <form id="composer" className="composer panel" onSubmit={generate}>
             <div className="panel-heading">
               <h2>创作输入</h2>
@@ -1290,9 +1231,17 @@ export default function Studio({
             </div>
           </section>
         </div>
+        <ImageWorkbench
+          visible={workbench === "image"}
+          signedIn={Boolean(user)}
+          configLoading={configLoading}
+          connections={connections}
+          activeConnection={config}
+          openSettings={openSettings}
+        />
         <footer className="app-footer">
           <span>FRAME PROMPT STUDIO</span>
-          <span>1–30 秒视频提示词</span>
+          <span>{workbench === "image" ? "文生图" : "1–30 秒视频提示词"}</span>
         </footer>
       </main>
       {notice && (
