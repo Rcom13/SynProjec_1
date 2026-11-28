@@ -34,6 +34,12 @@ async function readCatalog(response: Response) {
 }
 
 function catalogError(status: number) {
+  if (status >= 300 && status < 400) {
+    return apiReply(
+      { error: "模型列表接口要求跳转。请填写服务商提供的最终 API 根地址。" },
+      422,
+    );
+  }
   if (status === 401 || status === 403) {
     return apiReply(
       {
@@ -86,7 +92,8 @@ export async function discoverModels(
     for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
       const response = await fetch(endpoint, {
         headers,
-        redirect: "error",
+        // Cloudflare Workers supports manual redirects. Handle 3xx without forwarding the key.
+        redirect: "manual",
         signal,
       });
       if (!response.ok) {
