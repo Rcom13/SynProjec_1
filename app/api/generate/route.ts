@@ -5,7 +5,7 @@ import { getStoredModelConfig } from "../../../db/model-config";
 import { outputLanguage, type Locale } from "../../i18n";
 import { apiReply, enforceRateLimit, isSafePublicHttps, matchesTrustedProviderHost, readJsonBody, rejectCrossSiteMutation, RequestValidationError, safeModelId } from "../../api-security";
 import { compactStoryPackage, NARRATIVE_FIRST_SYSTEM } from "../../narrative-first";
-import { CAMERA_LANGUAGE_SYSTEM, cameraStyleById, maxShots, videoModelGuide } from "../../camera-language";
+import { CAMERA_LANGUAGE_SYSTEM, cameraStyleById, shotTimeline, videoModelGuide } from "../../camera-language";
 import { hasOutputReference, removeImageReferences, sceneParagraphs } from "../../scene-references";
 
 export const dynamic = "force-dynamic";
@@ -241,6 +241,11 @@ const IMAGE_TYPES=["image/jpeg","image/png","image/webp"];
 
 function isRecord(value:unknown):value is Record<string,unknown>{return Boolean(value)&&typeof value==="object"&&!Array.isArray(value)}
 
+function hasDistinctShotText(shots: { visual: string; prompt: string }[], key: "visual" | "prompt") {
+  const text = new Set(shots.map((shot) => shot[key].normalize("NFKC").toLowerCase().replace(/[\s\p{P}]/gu, "")));
+  return !text.has("") && text.size === shots.length;
+}
+
 function validReference(item:unknown):item is ReferenceImageInput{
   if(!isRecord(item)||typeof item.data!=="string"||item.data.length>MAX_IMAGE_CHARS)return false;
   const parsed=dataImage(item.data);
@@ -297,7 +302,8 @@ export async function POST(request: Request) {
     if (missing !== undefined) return jsonResponse({ error: `图片 ${missing} 已移除或未上传，请重新选择该引用。` }, 400);
   }
   const scenes = paragraphs.some(({ numbers }) => numbers.length) ? paragraphs : [];
-  if (scenes.length > maxShots(duration)) return jsonResponse({ error: `当前时长最多安排 ${maxShots(duration)} 镜。请延长时长，或把同一镜的文字放在一段。` }, 400);
+  const timeline = shotTimeline(duration);
+  if (scenes.length > timeline.length) return jsonResponse({ error: `当前时长安排 ${timeline.length} 镜。请延长时长，或合并同一场景的段落。` }, 400);
 
   let storedConfig:Awaited<ReturnType<typeof getStoredModelConfig>>;
   try{storedConfig=await getStoredModelConfig(user.userId)}catch{
@@ -330,10 +336,16 @@ export async function POST(request: Request) {
         : jsonResponse({ error: "读取镜头参考图失败或超时，请稍后重试。" }, 502);
     }
   }
-  const coreIdea = scenes.length ? scenes.map((scene, index) => [
-    `第 ${index + 1} 镜｜${removeImageReferences(scene.text) || "呈现本镜点名的主体。"}`,
-    sceneDetails[index] ? `仅此镜使用的可见特征：${sceneDetails[index]}` : "本镜按文字生成。",
-  ].join("\n")).join("\n\n") : body.idea.trim();
+  const coreIdea = scenes.length ? scenes.map((scene, index) => {
+    const first = Math.floor(index * timeline.length / scenes.length) + 1;
+    const last = Math.floor((index + 1) * timeline.length / scenes.length);
+    const scope = first === last ? "镜" : "段";
+    const heading = first === last ? `第 ${first} 镜` : `第 ${index + 1} 段（第 ${first}–${last} 镜）`;
+    return [
+      `${heading}｜${removeImageReferences(scene.text) || `呈现本${scope}点名的主体。`}`,
+      sceneDetails[index] ? `仅此${scope}使用的可见特征：${sceneDetails[index]}` : `本${scope}按文字生成。`,
+    ].join("\n");
+  }).join("\n\n") : body.idea.trim();
   const hasVisualContext = images.length > 0 || sceneDetails.some(Boolean);
   const referenceManifest = (scoped ? [] : references).map((item,index)=>{
     const name=typeof item.name==="string"?item.name.slice(0,120):`reference-${index+1}`;
@@ -342,50 +354,106 @@ export async function POST(request: Request) {
     return `参考图 ${index+1}｜文件：${name}｜职责：${role}｜用户要求：${note||"无"}`;
   }).join("\n");
   const referenceRules = scoped ? [
-    scenes.length ? `按输入顺序生成 ${scenes.length} 个镜头，一段对应一镜，不拆分或合并。` : "按文字安排镜头。",
-    "每镜可见特征只在本镜用于其点名的对象。无特征的镜头只按本镜文字生成，不能将其他镜头的图片细节顺延，也不能把局部特征写进全片影像方案。保留用户给出的动作、运镜和连续性。",
+    "严格按输入段落的顺序和各段指定的镜头编号展开，每个镜头只用所属段落的文字。分配给同一段的多个镜头，要描述该段动作的不同阶段或观察角度。",
+    "可见特征限于所属段落指定的镜头，且只在点名对象实际入画时使用。无特征的段落只按文字生成，不能将图片细节顺延到其他段落，也不能把局部特征写进全片影像方案。保留用户给出的动作、运镜和连续性。",
     "把可见特征写进自足的自然语言，标题、画面、分镜和提示词都不得出现引用标记、图片编号、文件名或要求看图的指令。",
     hasVisualContext ? "visualAnalysis 只概述实际使用的可见特征。" : "visualAnalysis 必须为空字符串。",
   ].join("\n") : `多图必须逐张分析职责、身份锚点和冲突，不能遗漏任何一张。\n参考图片：${images.length ? "已提供；只使用会影响人物、动作、道具、空间或连续性的锚点" : "未提供；visualAnalysis 必须为空字符串"}`;
-  const prompt = `请完成本次视频创作。先在内部核对用户意图，再一次性返回最终 JSON，不要输出分析过程。\n\n【不可偏离的创作合同】\n核心创意：${scenes.length ? "\n" : ""}${coreIdea}\n题材机制：${body.genre}\n视觉风格：${body.style}（落实为 direction 中的光线、色彩和介质选择；“跟随创意”表示由内容决定）\n镜头风格：${cameraStyle.name}。${cameraStyle.rule}\n成片时长：${body.duration} 秒\n发布平台：${body.platform}\n目标视频模型：${body.videoModel}\n镜头数量：最多 ${maxShots(body.duration)} 个，由内容决定，可以更少\n角色一致性锁定：${body.lockCharacters ? "开启；人物身份、服装、道具和状态变化必须连续" : "关闭；仍需保持事件因果连续"}\n用户对参考图的补充：${body.referenceNotes?.trim() || "无"}\n参考图片职责清单：${referenceManifest || "无"}\n总时长必须为 ${body.duration} 秒，时间段连续且合计不超过这个时长。1–4 秒只描述一个动作与一个镜头，不强行塞入完整起承转合。\n${referenceRules}\n\n【输出顺序】\n1. intent：用五个短句锁定谁、目标、阻碍、转折行动和结果。\n2. direction：用两到三句写全片影像方案（视角、焦段与景深、支撑方式、主光来源与方向、色彩与介质）。\n3. structure：只写事件因果，不复述风格。\n4. shots：每镜一个动作；前镜结果触发后镜；visual 先写人物和事件，camera 写清这一镜的拍法。\n5. prompt：按目标模型习惯写成可以单独提交的一段，把拍法和有来源的光线织进动作描述，不写画质词。\n\n目标模型表达规则：${videoModelGuide(body.videoModel)}\n删除标准：删掉后不影响人物、动作、因果、连续性、镜头设计或用户硬性要求的句子，一律不输出。`;
+  const shotPlan = timeline.map(({ id, time }) => `第 ${id} 镜 ${time}`).join("，");
+  const prompt = `请完成本次视频创作。先在内部核对用户意图，再一次性返回最终 JSON，不要输出分析过程。
 
-  let result:Awaited<ReturnType<typeof callModel>>;
-  try{
-    result=await callModel({...connection,signal:request.signal,system:`${storySystem}\n\n${NARRATIVE_FIRST_SYSTEM}\n\n${CAMERA_LANGUAGE_SYSTEM}\n\n当前任务优先级：先忠实优化用户的视频画面提示词。对于非剧情创意，不得强行编造冲突和反转，intent 中不适用项可标注无。1–4 秒只保留一个动作与一个镜头。用户指定的视觉特征必须保留。\n\n${languageRule}`,prompt,images,schema:storySchema,schemaName:"frame_story_package",maxTokens:7000,reasoningEffort:"medium"});
-  }catch{
-    return jsonResponse({error:`${selectedProvider.name} 连接超时或网络不可用，请稍后重试。`},502);
-  }
+【不可偏离的创作合同】
+核心创意：${scenes.length ? "\n" : ""}${coreIdea}
+题材机制：${body.genre}
+视觉风格：${body.style}（落实为 direction 中的光线、色彩和介质选择；“跟随创意”表示由内容决定）
+镜头风格：${cameraStyle.name}。${cameraStyle.rule}
+成片时长：${body.duration} 秒
+发布平台：${body.platform}
+目标视频模型：${body.videoModel}
+镜头数量：恰好 ${timeline.length} 个
+时间线：${shotPlan}。shots 数组按此顺序逐镜填写，每个时间段独立占一项。
+角色一致性锁定：${body.lockCharacters ? "开启；人物身份、服装、道具和状态变化必须连续" : "关闭；仍需保持事件因果连续"}
+用户对参考图的补充：${body.referenceNotes?.trim() || "无"}
+参考图片职责清单：${referenceManifest || "无"}
+${referenceRules}
 
-  if(!result.response.ok)return jsonResponse({error:apiError(result.response.status,result.provider.name)},502);
+【输出顺序】
+1. intent：用五个短句锁定谁、目标、阻碍、转折行动和结果。
+2. direction：用两到三句写全片影像方案（视角、焦段与景深、支撑方式、主光来源与方向、色彩与介质）。
+3. structure：只写事件因果，不复述风格。
+4. shots：逐镜推进一个可见节拍。visual 写清主体开镜时的位置和状态、动作怎样推进、何种变化或反应成为结束画面。相邻镜用动作、视线或声音衔接。camera 写清本镜的景别、机位、焦段与景深，并描述固定构图或有目的的运镜及其落点。简单场景可以靠空间、动作细节和反应推进，不额外编人物或情节。
+5. prompt：每镜写成可单独提交的一段。用能形成具体画面的细节表现情绪，将主体外观、动作起点、节奏、落点、拍法和有来源的光线写进自然语言。有叙事作用时写同期声音。全片时码只写在 time；prompt 内若需描述时间，使用本镜内的相对时间。
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cleanJson(result.text));
-  } catch {
-    return jsonResponse({ error: `${result.provider.name} 已经响应，但未返回可解析的结构化内容；请更换支持 JSON 输出的模型。` }, 502);
-  }
+目标模型表达规则：${videoModelGuide(body.videoModel)}
+删除标准：删掉后不影响人物、动作、因果、连续性、镜头设计或用户硬性要求的句子，一律不输出。`;
 
-  const focused = compactStoryPackage(parsed, locale, {
-    sourceText: `${coreIdea}\n${body.genre}\n${body.style}\n${body.referenceNotes || ""}`,
-    hasReferenceImage: hasVisualContext,
-  });
-  if (scoped && hasOutputReference(JSON.stringify(focused))) {
-    return jsonResponse({ error: "本次结果没有把图片引用写成画面描述，请重新生成。" }, 502);
-  }
-  if (scenes.length && focused.shots.length !== scenes.length) {
-    return jsonResponse({ error: "本次结果没有按输入段落分镜，请重新生成。" }, 502);
-  }
-  return jsonResponse({
-    visualAnalysis: focused.visualAnalysis,
-    story: {
-      ...focused.story,
-      visualAnalysis: focused.visualAnalysis,
-      structure: focused.story.structure.map((item: any) => [item.title, item.description]),
-      structureTimes: focused.story.structure.map((item: any) => item.time),
+  const schema = {
+    ...storySchema,
+    properties: {
+      ...storySchema.properties,
+      shots: { ...storySchema.properties.shots, minItems: timeline.length, maxItems: timeline.length },
     },
-    shots: focused.shots,
-    quality: focused.quality,
-    generatedBy: generationModel,
-    provider: { id: result.provider.id, name: result.provider.name },
-  });
+  };
+  const system = `${storySystem}\n\n${NARRATIVE_FIRST_SYSTEM}\n\n${CAMERA_LANGUAGE_SYSTEM}\n\n当前任务优先级：先忠实优化用户的视频画面提示词。对于非剧情创意，不得强行编造冲突和反转，intent 中不适用项可标注无。用户指定的视觉特征必须保留。\n\n${languageRule}`;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]);
+  let correction = "";
+  let failure = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let result: Awaited<ReturnType<typeof callModel>>;
+    try {
+      result = await callModel({
+        ...connection,
+        signal, system, prompt: prompt + correction, images, schema,
+        schemaName: "frame_story_package", maxTokens: 7000, reasoningEffort: "medium",
+      });
+    } catch {
+      return jsonResponse({ error: failure || `${selectedProvider.name} 连接超时或网络不可用，请稍后重试。` }, 502);
+    }
+    if (!result.response.ok) return jsonResponse({ error: apiError(result.response.status, result.provider.name) }, 502);
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(cleanJson(result.text));
+    } catch {
+      failure = `${result.provider.name} 已经响应，但未返回可解析的结构化内容；请更换支持 JSON 输出的模型。`;
+      correction = "\n\n上次结果无法解析。请重新返回完整的 JSON 对象，无需 Markdown 或说明。";
+      continue;
+    }
+
+    const focused = compactStoryPackage(parsed, locale, {
+      sourceText: `${coreIdea}\n${body.genre}\n${body.style}\n${body.referenceNotes || ""}`,
+      hasReferenceImage: hasVisualContext,
+    });
+    if (scoped && hasOutputReference(JSON.stringify(focused))) {
+      failure = "本次结果没有把图片引用写成画面描述，请重新生成。";
+      correction = "\n\n请重写完整分镜，将引用转化成主体的可见特征，删除所有引用标记。";
+      continue;
+    }
+    if (
+      focused.shots.length !== timeline.length ||
+      !focused.shots.every(({ camera }) => camera) ||
+      !hasDistinctShotText(focused.shots, "visual") ||
+      !hasDistinctShotText(focused.shots, "prompt")
+    ) {
+      failure = `本次结果未能按时间线生成 ${timeline.length} 条独立分镜，请重新生成或更换模型。`;
+      correction = `\n\n上次结果镜头数量不符，或画面、拍法、提示词有缺失或重复。请重新输出恰好 ${timeline.length} 个镜头（${shotPlan}），每镜分别写出不同的可见动作或变化、具体的拍法和独立提示词。`;
+      continue;
+    }
+
+    const structure = focused.story.structure;
+    return jsonResponse({
+      visualAnalysis: focused.visualAnalysis,
+      story: {
+        ...focused.story,
+        visualAnalysis: focused.visualAnalysis,
+        structure: structure.map(({ title, description }) => [title, description]),
+        structureTimes: structure.map(({ time }, index) => structure.length === timeline.length ? timeline[index].time : time),
+      },
+      shots: focused.shots.map((shot, index) => ({ ...shot, ...timeline[index] })),
+      quality: focused.quality,
+      generatedBy: generationModel,
+      provider: { id: result.provider.id, name: result.provider.name },
+    });
+  }
+  return jsonResponse({ error: failure }, 502);
 }
