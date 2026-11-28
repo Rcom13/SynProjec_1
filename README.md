@@ -1,57 +1,33 @@
-# FRAME AI Creative Studio
+# FRAME · 视频提示词工作台
 
-FRAME is a signed-in creative workspace for turning a core idea into a story, shot list, ComfyUI workflow, image, and video.
+把文字创意、单张参考图或多张参考图，整理为可编辑、可复制的视频提示词。用户可以将结果粘贴到 RunningHub、ComfyUI 等视频工具的提示词节点中。
 
-## Workspaces
+## 当前产品范围
 
-- **01 Story** — intent alignment, narrative spine, storyboard, and model-ready video prompts.
-- **02 Comfy** — embedded official ComfyUI frontend connected to a user-configured execution backend.
-- **03 Render** — text-to-image, image-to-image, and multi-reference image generation.
-- **04 Video** — text, image, and first/last-frame video generation.
+- 文生文、单图生文、多图生文（2–6 张，每张可指定职责和补充说明）。
+- 1–30 秒整数时长、横竖及方形画幅、视觉风格、四种输出语言、自定义目标视频模型。
+- 完整提示词编辑、逐镜查看和复制、Markdown 下载、浏览器文字草稿。
+- ChatGPT 登录及服务器加密保存的语言模型连接。参考图需要模型支持视觉理解。
 
-## Current product boundary
+网站输出文字提示词；实际生成视频、上传参考图及模型时长设置在目标工具中完成。旧画布、图像生成、视频生成和姿态编辑的前端与静态资源已移除。原后端废弃接口的清理与测试迁移由 Claude 后续处理，见 [交接说明](docs/prompt-workbench-handoff.md)。
 
-- FRAME sign-in identifies the user and owns saved model-service connections.
-- Provider secrets are encrypted before D1 storage and are not returned to the browser.
-- ComfyUI is embedded for a continuous workflow, but computation still requires a real Comfy backend configured once in FRAME.
-- Project, asset, and generation-history persistence are intentionally deferred; do not market the current build as a durable production archive.
+## 开发
 
-## Security model
+使用 Node.js 22.15 或更新版本及 npm（单元测试直接导入 TypeScript 源码；CI 使用 Node 24）。
 
-- Mutating APIs require an authenticated user, same-origin request validation, request-size validation, maintenance checks, and user-scoped rate limits.
-- Remote provider and Comfy endpoints must use public HTTPS addresses.
-- Comfy proxy requests are authenticated by the FRAME account, bounded, rate-limited, stripped of browser identity headers, and blocked during maintenance for non-owners.
-- Production secrets belong in Sites runtime configuration. Never commit `.env`, provider keys, or the encryption secret.
-
-Required runtime configuration is documented in `.env.example`.
-
-## Development
-
-```bash
-npm install
-npm run lint
+```sh
+npm ci
+npm run dev
+npm run build
 npm test
 ```
 
-`npm test` performs a production build and runs every `tests/*.test.mjs` file; `npm run test:unit` runs the tests without the build. Use `npm run db:generate` only after an intentional D1 schema change.
+`npm test` 包括构建和现有测试。旧 rendered-html 测试包含旧产品断言；本次前端重设计未修改 Claude 负责的测试，PR 在测试迁移前保持草稿，禁止合并到 main。配置变量见 `.env.example`，密钥不写入 Git 或浏览器草稿。
 
-## Module 01 quality contract
+## 协作
 
-The shared `skills/frame-narrative-first` contract requires every result to identify the subject, goal, obstacle, decisive action, and outcome before writing shots. The API then performs a local compression and narrative-density audit without a second model call.
-
-## 共享开发
-
-- 共享工作区：`C:\Users\WK\Desktop\Project`
-- GitHub：<https://github.com/Rcom13/SynProjec_1>
-- 线上 FRAME：<https://story-forge-cn.rjins.chatgpt.site>
-- 环境要求：Node.js 22.15 或更新版本（单元测试直接导入 TypeScript 源码；CI 使用 Node 24），以及 npm。首次运行使用 `npm ci`，开发使用 `npm run dev`，验证使用 `npm test`。
-- `.env.example` 只包含变量名；实际密钥与运行环境配置保留在本地或 Sites 中。数据库结构与迁移位于 `db/` 和 `drizzle/`。
-- 两位协作者开始修改前先阅读 `AGENTS.md`，并检查已有改动。
-
-源码来源及迁移范围见 [仓库迁移记录](docs/repository-migration.md)。
-
-## 分支与合并规则
-
-- Codex：`codex-code`；Claude：`claude-code`。分别在各自的分支与工作目录开发。
-- `main` 保留完整、经过测试的版本，禁止直接推送。
-- 完成全部任务后提交面向 `main` 的 Pull Request；通过 `FRAME validation`（`npm ci` + `npm test`）且与最新 `main` 同步后，才能合并。
+- Codex：前端，工作区 `C:\Users\WK\Desktop\Project`，分支 `codex-code`。
+- Claude：后端和测试，工作区 `C:\Users\WK\Desktop\Project-claude`，分支 `claude-code`。
+- 仓库：<https://github.com/Rcom13/SynProjec_1>。
+- main 只接受完整、验证通过且与最新 main 同步的 PR；不允许直接推送或绕过检查。
+- 本次交付为待审查 PR，不部署 Sites。线上项目身份及源代码来源见 [迁移记录](docs/repository-migration.md)。

@@ -23,6 +23,7 @@ type StoryRequest = {
   lockCharacters: boolean;
   referenceNotes?: string;
   referenceImage?: string | null;
+  referenceImages?: ReferenceImageInput[];
   providerConfig?: UserProviderConfig;
 };
 
@@ -85,7 +86,7 @@ const storySchema = {
         },
         structure: {
           type: "array",
-          minItems: 4,
+          minItems: 1,
           maxItems: 5,
           items: {
             type: "object",
@@ -102,7 +103,7 @@ const storySchema = {
     },
     shots: {
       type: "array",
-      minItems: 5,
+      minItems: 1,
       maxItems: 12,
       items: {
         type: "object",
@@ -180,7 +181,8 @@ const storySystem = `你是 FRAME 的叙事对齐引擎。你的任务不是扩�
 6. 每个镜头只承担一个清晰叙事动作；前一镜的可见结果必须成为后一镜的行动条件，结尾回收前文建立的信息。
 7. 每条视频提示词必须贴合目标模型，但模型适配只改变句法、时间描述和必要术语，不得复制固定尾句或增加装饰词。
 8. 所有可见输出必须使用用户指定的输出语言；仅在目标模型确实需要时保留摄影或模型术语。
-9. 只返回符合 JSON Schema 的结果。`;
+9. 只返回符合 JSON Schema 的结果。
+10. 本工作台输出视频提示词，不制作视频。用户可以只要一个动作、产品画面或氛围镜头；不能强加冲突和反转。短至 1–4 秒时，intent 中不适用的叙事字段简短标注无，shots 只保留一个镜头。用户给出的具体光线、构图和材质属于硬性视觉要求，必须保留。`;
 
 const imagePromptSystem = `你是一名概念艺术总监和图片模型提示词设计师。请根据用户画面创意与视觉参考生成独特、可直接使用的图片提示词，不得套用固定句式。
 
@@ -312,13 +314,14 @@ export async function POST(request: Request) {
   const crossSite=rejectCrossSiteMutation(request);if(crossSite)return crossSite;
   const limited=await enforceRateLimit(user.userId,"content-generation",30,600);if(limited)return limited;
 
-  let body: StoryRequest | ImagePromptRequest | PoseEstimationRequest | IdeaMentorRequest;
+  let parsedBody: StoryRequest | ImagePromptRequest | PoseEstimationRequest | IdeaMentorRequest;
   try {
-    body = await readJsonBody(request,42_000_000);
+    parsedBody = await readJsonBody(request,42_000_000);
   } catch(error) {
     return error instanceof RequestValidationError?jsonResponse({error:error.message},error.status):jsonResponse({ error: "请求内容格式不正确。" }, 400);
   }
 
+  const body = parsedBody;
   if (body.mode !== "story" && body.mode !== "image-prompt" && body.mode !== "pose-estimation" && body.mode !== "idea-mentor") {
     return jsonResponse({ error: "不支持的生成任务。" }, 400);
   }
@@ -342,13 +345,13 @@ export async function POST(request: Request) {
   const isIdeaMentor=body.mode==="idea-mentor";
   const imageWorkflow = isImagePrompt ? body.imageWorkflow === "image-to-image" || body.imageWorkflow === "multi-reference" ? body.imageWorkflow : "text-to-image" : null;
   const suppliedReferences:ReferenceImageInput[] = isStory
-    ? body.referenceImage ? [{data:body.referenceImage,name:"story-reference",role:"source"}] : []
+    ? Array.isArray(body.referenceImages) ? body.referenceImages : body.referenceImage ? [{data:body.referenceImage,name:"story-reference",role:"source"}] : []
     : isPoseEstimation
       ? body.referenceImage ? [{data:body.referenceImage,name:"pose-reference",role:"pose"}] : []
       : isImagePrompt&&Array.isArray(body.referenceImages) ? body.referenceImages : [];
   const referenceInputs = isImagePrompt&&imageWorkflow === "text-to-image" ? [] : suppliedReferences;
   const images = referenceInputs.map(item=>item?.data).filter((value):value is string=>typeof value==="string");
-  const maxReferences = isStory||isPoseEstimation ? 1 : 6;
+  const maxReferences = isPoseEstimation ? 1 : 6;
   const perImageLimit = isStory ? 14_000_000 : 8_000_000;
   if(referenceInputs.length>maxReferences||images.length!==referenceInputs.length||images.some(image=>{const parsed=dataImage(image);return !parsed||!["image/jpeg","image/png","image/webp"].includes(parsed.mediaType)||!/^[a-zA-Z0-9+/=]+$/.test(parsed.data)||image.length>perImageLimit})||images.reduce((total,image)=>total+image.length,0)>36_000_000){
     return jsonResponse({error:"参考图片格式不正确、数量超限或文件过大。"},413);
@@ -367,7 +370,7 @@ export async function POST(request: Request) {
   }
   if(isIdeaMentor&&typeof body.idea==="string"&&body.idea.length>800)return jsonResponse({error:"核心创意内容过长。"},400);
   const boundedFields=isStory?[body.genre,body.style,body.platform,body.videoModel,body.referenceNotes||""]:isImagePrompt?[body.purpose,body.style,body.aspect,body.imageModel,body.referenceNotes||""]:[];
-  if(boundedFields.some(value=>typeof value!=="string"||value.length>1000)||(isStory&&(!Number.isFinite(body.duration)||body.duration<5||body.duration>300)))return jsonResponse({error:"创作参数无效或过长。"},400);
+  if(boundedFields.some(value=>typeof value!=="string"||value.length>1000)||(isStory&&(!Number.isInteger(body.duration)||body.duration<1||body.duration>30)))return jsonResponse({error:"创作参数无效或过长。"},400);
 
   const referenceManifest = referenceInputs.map((item,index)=>{
     const name=typeof item.name==="string"?item.name.slice(0,120):`reference-${index+1}`;
@@ -379,7 +382,7 @@ export async function POST(request: Request) {
   const prompt = isIdeaMentor
     ? `请为创作者提供一次简短的思维启发。\n\n当前核心创意：${body.idea?.trim()||"尚未填写，请从零给出一个不落俗套、具有明确画面与冲突的灵感钩子。"}\n\n不要扩写完整剧情；请留下可供创作者继续发挥的空间。`
     : isStory
-    ? `请完成本次视频创作。先在内部核对用户意图，再一次性返回最终 JSON，不要输出分析过程。\n\n【不可偏离的创作合同】\n核心创意：${body.idea.trim()}\n题材机制：${body.genre}\n视觉风格：${body.style}（只在确有必要时用一个短分句体现）\n成片时长：${body.duration} 秒\n发布平台：${body.platform}\n目标视频模型：${body.videoModel}\n目标镜头数量：${body.duration <= 15 ? 5 : body.duration <= 30 ? 8 : body.duration <= 45 ? 10 : 12}\n角色一致性锁定：${body.lockCharacters ? "开启；人物身份、服装、道具和状态变化必须连续" : "关闭；仍需保持事件因果连续"}\n用户对参考图的补充：${body.referenceNotes?.trim() || "无"}\n参考图片：${images.length ? "已提供；只使用会影响人物、动作、道具、空间或连续性的锚点" : "未提供；visualAnalysis 必须为空字符串"}\n\n【输出顺序】\n1. intent：用五个短句锁定谁、目标、阻碍、转折行动和结果。\n2. structure：只写事件因果，不复述风格。\n3. shots：每镜一个动作；前镜结果触发后镜；visual 先写人物和事件。\n4. prompt：按目标模型习惯压缩成可直接提交的短提示，不重复题材、风格和画质词。\n\n目标模型表达规则：${modelFormatGuide[body.videoModel] || modelFormatGuide["通用视频模型"]}\n删除标准：删掉后不影响人物、动作、因果、连续性或用户硬性要求的句子，一律不输出。`
+    ? `请完成本次视频创作。先在内部核对用户意图，再一次性返回最终 JSON，不要输出分析过程。\n\n【不可偏离的创作合同】\n核心创意：${body.idea.trim()}\n题材机制：${body.genre}\n视觉风格：${body.style}（只在确有必要时用一个短分句体现）\n成片时长：${body.duration} 秒\n发布平台：${body.platform}\n目标视频模型：${body.videoModel}\n目标镜头数量：${body.duration <= 4 ? 1 : body.duration <= 8 ? 2 : body.duration <= 15 ? 3 : body.duration <= 22 ? 4 : 5}\n角色一致性锁定：${body.lockCharacters ? "开启；人物身份、服装、道具和状态变化必须连续" : "关闭；仍需保持事件因果连续"}\n用户对参考图的补充：${body.referenceNotes?.trim() || "无"}\n参考图片职责清单：${referenceManifest || "无"}\n总时长必须为 ${body.duration} 秒，时间段连续且合计不超过这个时长。1–4 秒只描述一个动作与一个镜头，不强行塞入完整起承转合。多图必须逐张分析职责、身份锚点和冲突，不能遗漏任何一张。\n参考图片：${images.length ? "已提供；只使用会影响人物、动作、道具、空间或连续性的锚点" : "未提供；visualAnalysis 必须为空字符串"}\n\n【输出顺序】\n1. intent：用五个短句锁定谁、目标、阻碍、转折行动和结果。\n2. structure：只写事件因果，不复述风格。\n3. shots：每镜一个动作；前镜结果触发后镜；visual 先写人物和事件。\n4. prompt：按目标模型习惯压缩成可直接提交的短提示，不重复题材、风格和画质词。\n\n目标模型表达规则：${modelFormatGuide[body.videoModel] || modelFormatGuide["通用视频模型"]}\n删除标准：删掉后不影响人物、动作、因果、连续性或用户硬性要求的句子，一律不输出。`
     : isPoseEstimation
       ? `请分析随请求提供的动作参考图，识别画面中最完整的主要人物并输出 16 个标准化人体关键点。\n\n图片数量：${images.length}\n坐标约定：pelvis 为原点附近；pelvis 到 head 约为 1；x 向画面右侧、y 向上、z 朝镜头；L/R 为人物自身左右。\n请逐段检查肩—肘—腕与髋—膝—踝的弯曲方向、重心、四肢朝向和遮挡推断；不满足全身清晰条件时必须降低 confidence。`
     : `请生成本次图片提示词。\n\n生成方式：${workflowName}\n画面创意：${body.concept.trim()}\n图片用途：${body.purpose}\n视觉风格：${body.style}\n画幅比例：${body.aspect}\n目标图片模型：${body.imageModel}\n全局融合要求：${body.referenceNotes?.trim().slice(0,800) || "无"}\n参考图片数量：${images.length}\n${referenceManifest||"没有参考图；必须完全根据文字创意进行画面设计。"}\n\n${imageWorkflow==="multi-reference"?"请按编号先逐图分析，再严格按照各自职责提取信息并融合；visualAnalysis 中必须逐一说明每张图贡献的元素以及冲突处理方式。":imageWorkflow==="image-to-image"?"请明确说明源图中被保留的视觉锚点，以及根据新创意被重构的部分。":"请勿声称看见或使用了任何参考图片。"}\n目标模型表达规则：${imageModelFormatGuide[body.imageModel]||"使用具体、连贯、可迁移的自然语言视觉描述，避免无关关键词堆砌。"}\nnegativePrompt 若该模型不建议使用负面提示，则返回说明性短句。`;
@@ -389,7 +392,7 @@ export async function POST(request: Request) {
 
   let result:Awaited<ReturnType<typeof callModel>>;
   try{
-    result=await callModel({providerId,baseUrl,apiKey,model:generationModel,system:`${isIdeaMentor?ideaMentorSystem:isStory?`${storySystem}\n\n${NARRATIVE_FIRST_SYSTEM}`:isPoseEstimation?poseEstimationSystem:imagePromptSystem}\n\n${languageRule}`,prompt,images,schema,schemaName:name,maxTokens:isIdeaMentor?600:isStory?5200:isPoseEstimation?2500:2600,safetyId:await safetyIdentifier(user.userId),reasoningEffort:isStory||isPoseEstimation?"medium":"low"});
+    result=await callModel({providerId,baseUrl,apiKey,model:generationModel,system:`${isIdeaMentor?ideaMentorSystem:isStory?`${storySystem}\n\n${NARRATIVE_FIRST_SYSTEM}\n\n当前任务优先级：先忠实优化用户的视频画面提示词。对于非剧情创意，不得强行编造冲突和反转，intent 中不适用项可标注无。1–4 秒只保留一个动作与一个镜头。用户指定的视觉特征必须保留。`:isPoseEstimation?poseEstimationSystem:imagePromptSystem}\n\n${languageRule}`,prompt,images,schema,schemaName:name,maxTokens:isIdeaMentor?600:isStory?5200:isPoseEstimation?2500:2600,safetyId:await safetyIdentifier(user.userId),reasoningEffort:isStory||isPoseEstimation?"medium":"low"});
   }catch{
     return jsonResponse({error:`${selectedProvider.name} 连接超时或网络不可用，请稍后重试。`},502);
   }
