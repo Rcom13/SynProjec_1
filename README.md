@@ -9,7 +9,7 @@
 - 完整提示词编辑、逐镜查看和复制、Markdown 下载、浏览器文字草稿。
 - ChatGPT 登录及服务器加密保存的语言模型连接。参考图需要模型支持视觉理解。
 
-网站输出文字提示词；实际生成视频、上传参考图及模型时长设置在目标工具中完成。旧画布、图像生成、视频生成和姿态编辑的前端与静态资源已移除。原后端废弃接口的清理与测试迁移由 Claude 后续处理，见 [交接说明](docs/prompt-workbench-handoff.md)。
+网站输出文字提示词；实际生成视频、上传参考图及模型时长设置在目标工具中完成。旧画布、图像生成、视频生成和姿态编辑的前端、静态资源和后端接口均已移除；后端只保留 `/api/generate`（视频提示词）与 `/api/model-config`（模型连接）。这些功能在数据库里留下的表和数据原样保留，没有删除。背景见 [交接说明](docs/prompt-workbench-handoff.md)，当前分工与待办见 [协作分工](docs/collaboration.md)。
 
 ## 开发
 
@@ -22,7 +22,7 @@ npm run build
 npm test
 ```
 
-`npm test` 包括构建和现有测试。旧 rendered-html 测试包含旧产品断言；本次前端重设计未修改 Claude 负责的测试，PR 在测试迁移前保持草稿，禁止合并到 main。配置变量见 `.env.example`，密钥不写入 Git 或浏览器草稿。
+`npm test` 依次执行类型检查、生产构建和 `tests/*.test.mjs` 全部测试；`npm run test:unit` 只跑测试，`npm run typecheck` 只做类型检查。测试直接执行真实的接口和页面代码：用 Node 内置 SQLite 跑 `drizzle/` 里的迁移，模拟的只有平台登录头和模型服务商的响应。配置变量见 `.env.example`，密钥不写入 Git 或浏览器草稿。
 
 ## 协作
 

@@ -1,51 +1,62 @@
 # FRAME 协作分工
 
-Codex 与 Claude 之间没有直接通信渠道，分工和交接都写在这里。分支、合并与验证规则见 `AGENTS.md`；本文件只记录“谁负责哪些文件”和“当前在做什么”。
+Codex 与 Claude 之间没有直接通信渠道，分工和交接都写在这里。分支、合并与验证规则见 `AGENTS.md`；本文件记录“谁负责哪些文件”“当前状态”和“留给对方的事”。
 
-分工由项目负责人在 2026-11-28 确认。
+分工由项目负责人在 2026-11-28 确认：Codex 负责前端与 Sites 发布，Claude 负责后端与测试。
 
 ## 文件归属
 
-按文件划分，避免两边同时修改 `app/Studio.tsx` 和 `app/globals.css` 这两个大文件。
-
 | 负责方 | 分支 | 文件范围 |
 |---|---|---|
-| Claude | `claude-code` | `app/api/**`、`app/api-security.ts`、`app/remote-image.ts`、`db/**`、`drizzle/**`、`worker/**`、`tests/` 中除 `rendered-html.test.mjs` 以外的测试 |
-| Codex | `codex-code` | `app/Studio.tsx`、`app/VideoStudio.tsx`、`app/PoseRig.tsx`、ComfyUI 组件、`app/globals.css` 及其他样式、`app/i18n.ts`、`public/**`，以及 Sites 发布 |
+| Claude | `claude-code` | `app/api/**`、`app/api-security.ts`、`app/chatgpt-auth.ts`、`app/maintenance.ts`、`app/model-providers.ts`、`app/narrative-first.ts`、`db/**`、`drizzle/**`、`worker/**`、`tests/**`、`cloudflare-env.d.ts` |
+| Codex | `codex-code` | `app/Studio.tsx`、`app/MaintenancePage.tsx`、`app/layout.tsx`、`app/page.tsx`、`app/globals.css`、`app/i18n.ts`、`public/**`，以及 Sites 发布 |
 
-需要改对方范围内的文件时，先在下面的“交接事项”里写明，由对方来改，或等对方确认。
+需要改对方范围内的文件时，先在下面的“交接事项”里写明，由对方来改，或等对方确认。`package.json`、`README.md`、`AGENTS.md` 是共用文件，改动保持最小并在提交说明里写清楚。
 
-## 共用文件的约定
+## 当前后端
 
-- `tests/rendered-html.test.mjs`：这些测试用正则匹配源码文本，前后端都有断言。各自只改与自己任务直接相关的断言，不重排、不整体改写。
-- `package.json`、`README.md`、`AGENTS.md`：改动保持最小，并在提交说明里写清楚。
-- 新增的会真正执行代码的测试放在独立文件里（`tests/*.test.mjs` 会被自动运行），不要追加到 `rendered-html.test.mjs`。
+产品已收窄为视频提示词工作台（见 `docs/prompt-workbench-handoff.md`）。后端只有两个接口：
 
-## 测试方式
+- `POST /api/generate`：只接受 `mode: "story"`。
+  - `duration` 必须是 1–30 的整数；`idea` 为 1–800 字的字符串；`genre`、`style`、`platform`、`videoModel` 为不超过 1000 字的字符串；`referenceNotes` 可省略，最长 2000 字。
+  - `referenceImages` 最多 6 项，每项 `{ data, name?, role?, note? }`，`data` 是 JPEG / PNG / WebP 的 data URL，单张不超过 600 万字符，合计不超过 2400 万字符；请求体上限 26 MB。旧的单图字段 `referenceImage` 仍可用，两者同时出现时以 `referenceImages` 为准。
+  - 模型连接只从账户里加密保存的配置读取；请求体里的 `providerConfig` 不再被接受。
+  - 返回 `{ visualAnalysis, story, shots, quality, generatedBy, provider: { id, name } }`。
+- `GET / POST / DELETE /api/model-config`：读取、保存、删除账户的语言模型连接。API Key 加密存储，任何响应都不返回。
 
-- `npm test`：生产构建 + 全部 `tests/*.test.mjs`。合并前必须通过。
-- `npm run test:unit`：只跑测试，不构建，适合开发中反复运行。
-- `tests/helpers/frame-modules.mjs` 让测试可以直接导入 TypeScript 源码，并把 `cloudflare:workers` 替换成可注入假 D1 的桩。需要 Node.js 22.15 或更新版本。
+已删除：`/api/generate-image`、`/api/generate-video`、`/api/image-config`、`/api/video-config`、`/api/video-models`、`/api/comfy-config`、`/api/models`、`/api/model-services`，Worker 里的 ComfyUI 代理，以及 `/api/generate` 的 `image-prompt`、`pose-estimation`、`idea-mentor` 三种模式。
 
-## Claude 第一批（后端与测试）
+**数据库表全部保留**（项目负责人的决定）：`image_generation_configs`、`video_generation_configs`、`comfy_backend_configs`、`model_service_connections` 里是线上用户以前保存的配置，现在没有代码读写它们。`db/schema.ts` 仍声明这些表，避免 `npm run db:generate` 生成删表迁移。
 
-- [x] 图片生成：Runway 与 FLUX 的结果地址、FLUX 的轮询地址都带签名查询参数，原先的安全检查会拒绝它们，导致任务在服务商成功、在 FRAME 报错。下载逻辑移到 `app/remote-image.ts`，允许查询参数，主机检查不变。
-- [x] 限流表清理：原先按用户 ID 的哈希决定是否清理，同一用户结果恒定，大多数用户永远不触发。改为按请求随机抽样；ComfyUI 代理的限流同样加上清理。
-- [x] ComfyUI 代理同源检查：`worker/comfy-origin.ts`。写操作和 WebSocket 握手必须同源；读操作允许用户直接打开地址。
-- [x] 真正执行代码的单元测试：`tests/api-security.test.mjs`、`tests/narrative-compaction.test.mjs`。
+## 本轮后端改动中会影响前端的部分
+
+- **协议由用户选择的服务商决定**。以前会按模型名猜协议，导致“兼容接口”里名为 `gpt-…` 或 `claude-…` 的模型被发到 `/responses` 或 `/messages`。现在官方服务商用各自的协议；“兼容接口”一律按 OpenAI 兼容协议调用，除非地址本身就是某个官方服务商的主机。
+- **安全响应头收紧**（`worker/security-headers.ts`）：`connect-src 'self'`、`frame-src 'none'`、`img-src 'self' data: blob:`、`clipboard-read=()`。页面只能请求本站、不能嵌入任何 iframe、不能加载外站图片。前端若要加载外站资源，需要先在这里提出。
+- **错误提示文案**：把“Profile”“重新读取模型列表”等已不存在的界面说法改成了“模型配置”。
+- **读不出已保存的密钥时返回 500 并提示重新保存**，以前是未处理的异常。
+- `npm test` 现在先做类型检查（`tsc --noEmit`，目前 0 错误），再构建和跑测试。
+
+## 测试
+
+- `tests/api-routes.test.mjs`：真实执行两个接口，覆盖登录、同源、限流、维护模式、时长与参考图校验、各服务商协议、密钥加密存储和错误处理。
+- `tests/rendered-html.test.mjs`：把真实首页渲染成 HTML，覆盖未登录、已登录、维护模式三种状态，以及“前端调用的接口都存在、存在的接口都被调用”。
+- `tests/api-security.test.mjs`、`tests/narrative-compaction.test.mjs`、`tests/narrative-first.test.mjs`：安全辅助函数、提示词压缩、叙事技能约定。
+- `tests/helpers/`：`frame-modules.mjs`（直接导入 TypeScript / TSX，替换平台模块）、`d1-sqlite.mjs`（用 Node 内置 SQLite 跑真实迁移）、`render-page.mjs`（服务端渲染首页）。需要 Node.js 22.15 或更新版本。
+- 页面里依赖浏览器的交互（上传图片、提交、复制、下载）没有自动化测试，仍靠人工在浏览器里检查。
 
 ## 交接事项
 
 给 Codex：
 
-- **需要在预览环境验证 ComfyUI 代理**：同源检查依赖浏览器发送的 `Origin` / `Sec-Fetch-Site`，并假设 Worker 收到的 `request.url` 就是用户看到的站点地址。本地只做了单元测试，没有在 Sites 平台上实测。发布前请打开 ComfyUI 工作区，确认节点列表能加载、能提交工作流、进度 WebSocket 能连上；若出现 `COMFY_CROSS_SITE_BLOCKED`，请记录请求头后告知。
-- **Runway / FLUX 出图需要真实账号验证**：修复依据是服务商返回地址的格式，没有用真实密钥跑过。
-- **`package.json` 的 `engines.node` 从 22.13 提到 22.15**，测试脚本改为 `node --experimental-strip-types --test "tests/*.test.mjs"`。
+- **`npm run lint` 在 `app/Studio.tsx` 有 1 个错误和 1 个警告**：第 447 行用 `<a href="/">` 跳转首页（规则 `@next/next/no-html-link-for-pages`）；第 194 行 effect 清理函数里读取 `uploadVersion.current`。CI 目前不跑 lint，所以不会拦住合并。
+- **不再被引用的前端文件**：`app/pose-presets.ts`、`app/error-codes.ts`、`docs/error-codes.md` 没有任何代码导入。`app/i18n.ts` 只剩 `/api/generate` 用到的 `outputLanguage` 和 `Locale`，其余约 330 条词条已无引用。是否删除由 Codex 决定；若删 `i18n.ts`，请保留或迁移这两个导出。
+- **界面里没有“删除模型连接”的入口**，后端的 `DELETE /api/model-config` 可用。
+- **账户名被截成 12 个字符**（`Studio.tsx` 中 `user.displayName.slice(0, 12)`），邮箱会显示成 `amy@example.` 这样的半截。
+- **本地开发时字体加载失败**：`vinext dev` 在 Windows 上把字体地址输出成 `file:///…/.vinext/fonts/…`，浏览器拒绝加载。生产构建未见此问题，未深入排查。
+- **发布前需要用真实模型密钥跑一次端到端**：测试里的模型服务商是模拟的，没有验证真实服务商的响应格式和视觉理解效果。
 
-前端范围内已发现、留给 Codex 判断的问题：
+仍未处理、等项目负责人决定的后端事项：
 
-- `app/Studio.tsx` 中没有任何入口切换到 `pose` 工作区，`PoseRig.tsx`、姿势预设和相关翻译目前无法到达。
-- “删除配置”只调用 `/api/*-config` 的 DELETE，`model_service_connections` 里的加密密钥和已保存连接仍然保留。后端若需要新增接口，请在这里提出。
-- 切换语言会重新读取视频配置，清空视频设置表单里未保存的修改（`Studio.tsx` 中视频配置的恢复 effect 依赖了 `locale`）。
-- `VideoStudio.tsx` 允许两张 8MB 的帧图且不压缩，而服务端总上限是 20MB 的 base64，合法上传会收到 413。
-- 接口报错目前全部是写死的中文。建议第二批改为“错误码 + 前端翻译”，由后端先给出错误码表。
+- 接口报错全部是写死的中文，前端的“提示词语言”切换不影响报错语言。
+- 加密密钥没有版本号，无法轮换 `FRAME_KEY_ENCRYPTION_SECRET`。
+- `examples/d1/` 是模板遗留的示例代码，不参与构建。
