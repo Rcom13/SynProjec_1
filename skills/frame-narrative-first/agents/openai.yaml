@@ -1,0 +1,4 @@
+interface:
+  display_name: "FRAME 叙事优先"
+  short_description: "压缩无关视觉修饰，让人物行动与事件因果成为提示词主体"
+  default_prompt: "Use $frame-narrative-first to rewrite this story package around character action and event causality."
