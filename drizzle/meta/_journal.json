@@ -43,6 +43,13 @@
       "when": 1786085411162,
       "tag": "0005_futuristic_harrier",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795851725649,
+      "tag": "0006_right_power_man",
+      "breakpoints": true
     }
   ]
 }

@@ -106,6 +106,58 @@ test("the model can be changed without re-entering the key, but a new endpoint n
   assert.equal(workerEnv.DB.sqlite.prepare("SELECT provider_id FROM model_configs").get().provider_id, "openrouter", "the stored key is not moved to another host");
 });
 
+test("saved providers keep their own model and key when switching, scoped to the signed-in account", async t => {
+  const router = { providerId: "openrouter", apiBaseUrl: "https://openrouter.ai/api/v1" };
+  const openai = { providerId: "openai", apiBaseUrl: "https://api.openai.com/v1" };
+  const secondKey = "sk-test-openai-second-key";
+  const configPost = (body) => modelConfig.POST(post("/api/model-config", body));
+
+  assert.equal((await saveConfig()).status, 200);
+  const saved = await configPost({ ...openai, model: "gpt-4o", apiKey: secondKey });
+  assert.equal(saved.status, 200);
+  const state = await saved.json();
+  assert.equal(state.config.model, "gpt-4o");
+  assert.deepEqual(state.connections.map(({ model }) => model), ["gpt-4o", "qwen/qwen-vl-max"]);
+  assert.doesNotMatch(JSON.stringify(state), /sk-test|encrypted|keyIv/i);
+
+  const inactive = workerEnv.DB.sqlite.prepare("SELECT * FROM saved_model_connections").get();
+  assert.equal(inactive.provider_id, router.providerId);
+  assert.doesNotMatch(JSON.stringify(inactive), /sk-test/);
+
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url: String(url), auth: new Headers(init.headers).get("authorization") });
+    if (String(url).endsWith("/models/user")) return Response.json({ data: [{ id: "qwen/qwen-vl-max" }] });
+    return providerReplies["chat/completions"]();
+  });
+  const discovered = await configPost({ ...router, action: "discover" });
+  assert.equal(discovered.status, 200);
+  assert.equal((await (await modelConfig.GET()).json()).config.providerId, "openai", "discovery doesn't activate an inactive connection");
+
+  signIn({ userId: "user-other", email: "other@example.com" });
+  assert.deepEqual(await (await modelConfig.GET()).json(), { config: null, connections: [] });
+  assert.equal((await configPost({ ...router, action: "activate" })).status, 404);
+  assert.equal((await configPost({ ...router, action: "discover" })).status, 400);
+  assert.equal(calls.length, 1);
+
+  signIn();
+  const switched = await configPost({ ...router, action: "activate" });
+  assert.equal(switched.status, 200);
+  assert.equal((await switched.json()).config.model, "qwen/qwen-vl-max");
+  assert.equal(calls.length, 1, "switching doesn't contact the provider");
+  assert.equal((await runGenerate()).status, 200);
+  assert.deepEqual(calls, [
+    { url: "https://openrouter.ai/api/v1/models/user", auth: `Bearer ${API_KEY}` },
+    { url: "https://openrouter.ai/api/v1/chat/completions", auth: `Bearer ${API_KEY}` },
+  ]);
+
+  const updated = await configPost({ ...openai, model: "gpt-4o-mini" });
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).config.model, "gpt-4o-mini");
+  assert.equal((await configPost({ providerId: "custom", apiBaseUrl: "https://another.example.com/v1", action: "activate" })).status, 404);
+  assert.deepEqual((await (await modelConfig.GET()).json()).connections.map(({ model }) => model), ["gpt-4o-mini", "qwen/qwen-vl-max"]);
+});
+
 test("model configuration rejects unsafe or mismatched endpoints", async () => {
   for (const config of [
     { providerId: "unknown-provider" },

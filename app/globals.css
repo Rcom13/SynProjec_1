@@ -920,6 +920,36 @@ input[type="range"]::-moz-range-thumb {
 .settings-dialog select {
   font-size: 14px;
 }
+.saved-connections {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  margin-bottom: 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-dialog .saved-connections label {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+.saved-connections select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.use-saved-connection {
+  flex: none;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 13px;
+}
+.use-saved-connection:disabled {
+  opacity: 0.55;
+}
 .model-picker {
   margin-bottom: 16px;
 }
